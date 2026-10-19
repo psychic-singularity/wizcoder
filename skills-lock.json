@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "skills": {
+    "caveman": {
+      "source": "local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/caveman/SKILL.md"
+    },
+    "graphify": {
+      "source": "local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/graphify/SKILL.md"
+    },
+    "grill-me": {
+      "source": "local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/grill-me/SKILL.md"
+    },
+    "ponytail": {
+      "source": "local",
+      "sourceType": "local",
+      "skillPath": ".agents/skills/ponytail/SKILL.md"
+    }
+  }
+}

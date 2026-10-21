@@ -1,0 +1,12 @@
+langchain>=0.3.0
+langchain-core>=1.2.0
+langchain-groq>=0.2.0
+langchain-google-genai>=2.0.0
+langchain-ollama>=1.1.0
+langgraph>=0.2.0
+python-dotenv>=1.0.0
+pydantic>=2.7.0
+pytest>=8.0.0
+selenium>=4.20.0
+webdriver-manager>=4.0.0
+matplotlib>=3.8.0

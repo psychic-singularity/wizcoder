@@ -2,7 +2,7 @@
 
 ## What Is WizCoder?
 
-WizCoder is an **autonomous, self-correcting AI coding agent** built with **LangGraph** (graph-based orchestration) and **multi-provider LLM support** (Groq, Google Gemini, and local Ollama). Given a natural-language programming task, it:
+WizCoder is an **autonomous, self-correcting AI coding agent** built with **LangGraph** (graph-based orchestration) and **multi-provider LLM support** (Groq, Google Gemini, OpenRouter, and local Ollama). Given a natural-language programming task, it:
 
 1. **Streams reasoning, code, and pytest unit tests** live to the terminal using structured Pydantic schemas.
 2. **Executes code against tests** in an isolated sandbox (host subprocess or Docker container).
@@ -184,6 +184,8 @@ pip install -r requirements.txt
 
 - **For Free Fast Cloud Inference (Recommended):** Set `LLM_PROVIDER=groq` and `GROQ_MODEL=openai/gpt-oss-120b` (or `qwen/qwen3.8-27b`).
 - **For Offline Local Inference:** Set `LLM_PROVIDER=ollama`, ensure Ollama is running (`ollama serve`), and pull the coder model (`ollama pull qwen2.5-coder:14b`).
+
+Set `LLM_PROVIDER=openrouter` and `OPENROUTER_API_KEY` to use OpenRouter. The default is `particle-ai/particle-1:free`. Set `OPENROUTER_MODEL` to select a different tool-capable model.
 
 ### 3. Run a Task
 

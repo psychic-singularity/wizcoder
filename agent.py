@@ -26,6 +26,8 @@ from state import GraphState
 
 load_dotenv()
 
+OPENROUTER_DEFAULT_MODEL = "particle-ai/particle-1:free"
+
 MAX_ITERATIONS = int(os.getenv("WIZCODER_MAX_ITERATIONS", "3"))
 
 
@@ -65,9 +67,10 @@ def get_llm():
         - "ollama" → Local Ollama server. Needs Ollama running locally. No API key needed.
 
     Configure via .env:
-        LLM_PROVIDER=groq          # or "gemini" or "ollama"
+        LLM_PROVIDER=groq          # or "gemini", "openrouter", or "ollama"
         GROQ_MODEL=qwen/qwen3.8-27b
         GEMINI_MODEL=gemini-3.5-flash-lite
+        OPENROUTER_MODEL=particle-ai/particle-1:free
         OLLAMA_MODEL=qwen2.5-coder:14b
         OLLAMA_BASE_URL=http://localhost:11434
     """
@@ -96,6 +99,24 @@ def get_llm():
             temperature=0.1,
             max_retries=3,
         )
+    elif provider == "openrouter":
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("Missing OPENROUTER_API_KEY in environment or .env file.")
+
+        from langchain_openrouter import ChatOpenRouter
+
+        model_name = os.getenv("OPENROUTER_MODEL", "").strip() or OPENROUTER_DEFAULT_MODEL
+        return ChatOpenRouter(
+            model=model_name,
+            api_key=api_key,
+            temperature=0.1,
+            max_tokens=8192,
+            timeout=120_000,
+            max_retries=1,
+            openrouter_provider={"require_parameters": True},
+            profile={"max_input_tokens": 1_048_576} if model_name == OPENROUTER_DEFAULT_MODEL else None,
+        )
     elif provider == "ollama":
         if ChatOllama is None:
             raise ImportError("langchain-ollama is not installed. Run: pip install langchain-ollama")
@@ -108,7 +129,7 @@ def get_llm():
             num_predict=8192,
         )
     else:
-        raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Supported: 'groq', 'gemini', 'ollama'.")
+        raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Supported: 'groq', 'gemini', 'openrouter', 'ollama'.")
 
 
 def _validate_python(source: str, label: str) -> str | None:

@@ -13,9 +13,9 @@ from executors import executor_for
 def atomic_write(path, content):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False,
-    ) as stream:
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
             stream.write(content)
@@ -61,15 +61,30 @@ def add_runner_options(parser):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    from repo_cli import add_project_options, repo_command
+
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    repo_mode = tokens[:1] == ["repo"]
+    if repo_mode:
+        tokens.pop(0)
+    parser = argparse.ArgumentParser(
+        description="Work across an existing Git checkout." if repo_mode else __doc__,
+        prog="wizcoder repo" if repo_mode else "wizcoder",
+        epilog=None if repo_mode else "Use 'wizcoder repo --help' for multi-file repository tasks.",
+    )
     add_runner_options(parser)
-    parser.add_argument("--output", type=Path, default=Path("output.py"))
-    parser.add_argument("--tests", type=Path, help="Existing acceptance tests that must pass.")
+    if repo_mode:
+        add_project_options(parser)
+        parser.add_argument("--patch", type=Path, help="Save the proposed diff.")
+        parser.add_argument("--apply", action="store_true", help="Apply the verified diff to the checkout.")
+    else:
+        parser.add_argument("--output", type=Path, default=Path("output.py"))
+        parser.add_argument("--tests", type=Path, help="Existing acceptance tests that must pass.")
     parser.add_argument("task", nargs="*")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(tokens)
     try:
         executor_for(args.executor)  # Validate configuration before invoking the provider.
-        return generate(args)
+        return repo_command(args) if repo_mode else generate(args)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

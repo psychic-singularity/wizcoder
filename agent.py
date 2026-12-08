@@ -1,4 +1,3 @@
-import ast
 import os
 import re
 import sys
@@ -10,7 +9,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from executors import LocalSubprocessExecutor, DockerSandboxExecutor
+from executors import executor_for
 from langgraph.graph import StateGraph, END
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -28,14 +27,18 @@ load_dotenv()
 
 OPENROUTER_DEFAULT_MODEL = "particle-ai/particle-1:free"
 
-MAX_ITERATIONS = int(os.getenv("WIZCODER_MAX_ITERATIONS", "3"))
+def iteration_limit():
+    count = int(os.getenv("WIZCODER_MAX_ITERATIONS", "3"))
+    if not 1 <= count <= 50:
+        raise ValueError("WIZCODER_MAX_ITERATIONS must be between 1 and 50.")
+    return count
 
 
 class CodeGenerationOutput(BaseModel):
     """Pydantic schema enforcing structured code and unit test output from the LLM."""
     reasoning: str = Field(description="Step-by-step explanation of the solution or bug fix.")
     code: str = Field(description="Complete Python implementation code (functions, classes). NEVER put pytest test functions or 'import pytest' in this field. DO NOT wrap with markdown backticks (```).")
-    test_code: str = Field(description="Complete pytest assertion functions testing the implementation. Must contain test functions (def test_...()). DO NOT import your_script_file; symbols from code are already in scope. DO NOT wrap with markdown backticks (```).")
+    test_code: str = Field(description="Complete pytest assertion functions testing the implementation. Must contain test functions (def test_...()). Import the tested symbols from solution. DO NOT wrap with markdown backticks (```).")
     requirements: str = Field(default="", description="Pip package names needed by the code, one per line. Omit standard library modules.")
     needs_network: bool = Field(default=False, description="True if the code needs internet access (e.g. web scraping, API calls).")
 
@@ -57,13 +60,14 @@ def _clean_code_fences(code: str) -> str:
     return cleaned
 
 
-def get_llm():
+def get_llm(*, repo_mode=False, context_window=None):
     """
     Initializes the LLM based on the LLM_PROVIDER environment variable.
 
     Supported providers:
         - "groq"   → Groq cloud (Qwen 3.8 27B or Llama 3.3). Needs GROQ_API_KEY.
         - "gemini" → Google Gemini. Needs GEMINI_API_KEY or GOOGLE_API_KEY.
+        - "openrouter" -> OpenRouter (Particle-1 Free by default). Needs OPENROUTER_API_KEY.
         - "ollama" → Local Ollama server. Needs Ollama running locally. No API key needed.
 
     Configure via .env:
@@ -111,7 +115,7 @@ def get_llm():
             model=model_name,
             api_key=api_key,
             temperature=0.1,
-            max_tokens=8192,
+            max_tokens=4096 if repo_mode else 8192,
             timeout=120_000,
             max_retries=1,
             openrouter_provider={"require_parameters": True},
@@ -122,11 +126,25 @@ def get_llm():
             raise ImportError("langchain-ollama is not installed. Run: pip install langchain-ollama")
         model_name = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:14b")
         base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+        timeout = float(os.getenv("OLLAMA_REQUEST_TIMEOUT", "120"))
+        window = context_window
+        if window is None:
+            size = os.getenv("OLLAMA_NUM_CTX")
+            window = int(size) if size else 8192 if repo_mode else None
+        if window is not None and window < 2048:
+            raise ValueError("Ollama context window must be at least 2048 tokens.")
+        output_limit = int(os.getenv("OLLAMA_NUM_PREDICT", "2048" if repo_mode else "8192"))
+        if repo_mode:
+            output_limit = min(output_limit, window // 2)
+        if not 0 < timeout <= 3600 or not 1 <= output_limit <= 32768:
+            raise ValueError("Ollama timeout must be between 0 and 3600 seconds and output limit between 1 and 32768.")
         return ChatOllama(
             model=model_name,
             base_url=base_url,
             temperature=0.1,
-            num_predict=8192,
+            num_ctx=window,
+            num_predict=output_limit,
+            client_kwargs={"timeout": timeout},
         )
     else:
         raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Supported: 'groq', 'gemini', 'openrouter', 'ollama'.")
@@ -135,7 +153,7 @@ def get_llm():
 def _validate_python(source: str, label: str) -> str | None:
     """Try to parse source as Python; return an error string if it fails, else None."""
     try:
-        ast.parse(source)
+        compile(source, label, "exec")
         return None
     except SyntaxError as e:
         return f"[{label}] SyntaxError at line {e.lineno}: {e.msg}"
@@ -153,15 +171,16 @@ def generate_or_fix_code(state: GraphState) -> dict:
     """
     task = state["task"]
     iteration = state.get("iteration", 0)
+    max_iterations = state.get("max_iterations", 3)
     current_code = state.get("code", "")
     current_tests = state.get("test_code", "")
     execution_logs = state.get("execution_logs", "")
 
     print("\n" + "=" * 65, flush=True)
     if iteration == 0:
-        print(f" [ITERATION {iteration + 1}/{MAX_ITERATIONS}] Generating solution from requirements...", flush=True)
+        print(f" [ITERATION {iteration + 1}/{max_iterations}] Generating solution from requirements...", flush=True)
     else:
-        print(f" [ITERATION {iteration + 1}/{MAX_ITERATIONS}] Self-correction: Analyzing test failures & fixing code...", flush=True)
+        print(f" [ITERATION {iteration + 1}/{max_iterations}] Self-correction: Analyzing test failures & fixing code...", flush=True)
     print("=" * 65, flush=True)
 
     llm = get_llm()
@@ -197,7 +216,7 @@ def generate_or_fix_code(state: GraphState) -> dict:
             "You are an expert Python debugging engineer. "
             "The previous code or tests failed with errors during execution. "
             "Analyze the failure logs, identify the root cause, and produce fixed implementation code "
-            "and/or corrected pytest assertions.\n\n"
+            "while preserving all acceptance assertions.\n\n"
             "If the code uses Selenium, ensure:\n"
             "- Use native `driver = webdriver.Chrome(options=options)` (do NOT use webdriver_manager)\n"
             "- Chrome runs with --headless, --no-sandbox, --disable-dev-shm-usage and a realistic user-agent\n"
@@ -211,9 +230,11 @@ def generate_or_fix_code(state: GraphState) -> dict:
             f"--- Current Code ---\n{current_code}\n\n"
             f"--- Current Tests ---\n{current_tests}\n\n"
             f"--- Pytest Execution Logs & Failure Traceback ---\n{execution_logs}\n\n"
-            "Please fix the code or tests so that all pytest assertions pass cleanly."
+            "Please fix the implementation so it passes the acceptance tests."
         )
 
+    if state.get("artifact_paths"):
+        user_prompt += "\nRequired output files created during the test run: " + ", ".join(state["artifact_paths"])
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=user_prompt),
@@ -276,82 +297,51 @@ def generate_or_fix_code(state: GraphState) -> dict:
     code = _clean_code_fences(raw_code)
     test_code = _clean_code_fences(raw_tests)
 
-    # Inversion safety: If the LLM put test functions in 'code' and implementation in 'test_code', swap them back
-    if ("def test_" in code or "import pytest" in code) and "def test_" not in test_code:
-        code, test_code = test_code, code
+    acceptance_tests = state.get("acceptance_tests") or ""
+    if acceptance_tests:
+        test_code = acceptance_tests
 
-    # Validate that generated code and tests are syntactically complete Python.
-    # Truncated LLM output (e.g. hitting token limits) produces SyntaxErrors that
-    # waste self-correction iterations if not caught early.
-    code_error = _validate_python(code, "code")
-    test_error = _validate_python(test_code, "test_code")
-    validation_errors = [e for e in (code_error, test_error) if e]
-
-    if validation_errors:
-        error_msg = "\n".join(validation_errors)
-        print(f"[WARN] LLM output syntax invalid/truncated; injecting into execution logs for self-correction.\n{error_msg}\n", flush=True)
-        return {
-            "code": code,
-            "test_code": test_code,
-            "requirements": response.requirements,
-            "needs_network": response.needs_network,
-            "execution_logs": f"SYNTAX VALIDATION FAILED (invalid Python or truncated):\n{error_msg}",
-            "is_passed": False,
-        }
-
+    code_error = _validate_python(code, "code") if code else "Implementation is empty."
+    test_error = _validate_python(test_code, "tests") if test_code else "Tests are empty."
+    validation_error = "\n".join(error for error in (code_error, test_error) if error)
     return {
         "code": code,
         "test_code": test_code,
+        "acceptance_tests": acceptance_tests or (test_code if not test_error else ""),
         "requirements": response.requirements,
         "needs_network": response.needs_network,
+        "validation_error": validation_error,
+        "is_passed": False,
     }
 
 
 def execute_code(state: GraphState) -> dict:
-    """
-    Node 2: Runs the generated code against the test suite using the configured executor.
-
-    Picks LocalSubprocessExecutor by default, or DockerSandboxExecutor
-    when WIZCODER_EXECUTOR=docker.
-
-    Args:
-        state: The current GraphState containing code and test_code.
-
-    Returns:
-        Dict with updated 'execution_logs', 'is_passed', and incremented 'iteration'.
-    """
-    executor_type = os.getenv("WIZCODER_EXECUTOR", "local").lower()
-    needs_network = state.get("needs_network", False)
-
-    if executor_type == "docker":
-        executor = DockerSandboxExecutor(needs_network=needs_network)
-    else:
-        executor = LocalSubprocessExecutor(needs_network=needs_network)
-
-    print(f"\n[EXECUTING] Running pytest ({executor_type} executor)...", flush=True)
-    result = executor.execute(state["code"], state["test_code"], state.get("requirements", ""))
-
-    # Normalize carriage returns so Windows terminal cursor doesn't jump backwards and overwrite lines
-    clean_logs = result["execution_logs"].replace("\r\n", "\n").replace("\r", "\n")
-
-    if result["is_passed"]:
-        print(">>> [PASS] All test assertions passed successfully! <<<\n", flush=True)
-    else:
-        print(">>> [FAIL] Tests failed! Execution traceback: <<<\n", flush=True)
-        print(clean_logs, flush=True)
-        print("-" * 65 + "\n", flush=True)
-
-    return {
-        "execution_logs": clean_logs,
-        "is_passed": result["is_passed"],
-        "iteration": state.get("iteration", 0) + 1,
-        "requirements": result.get("requirements", state.get("requirements", "")),
-    }
+    iteration = state.get("iteration", 0) + 1
+    validation_error = state.get("validation_error", "")
+    if validation_error:
+        print(f"[INVALID PYTHON] {validation_error}", flush=True)
+        return {"status": "invalid_python", "execution_logs": validation_error, "iteration": iteration}
+    executor_type = state.get("executor_mode") or os.getenv("WIZCODER_EXECUTOR", "docker")
+    executor = executor_for(
+        executor_type, allow_network=state.get("allow_network", False),
+        allow_dependency_downloads=state.get("allow_dependency_downloads", False),
+        image=state.get("runner_image", "wizcoder-runner:latest"),
+    )
+    print(f"[EXECUTING] Running pytest ({executor_type})...", flush=True)
+    outcome = executor.execute(
+        state["code"], state["test_code"], state.get("requirements", ""),
+        artifact_paths=state.get("artifact_paths", ()),
+    )
+    print(f"[{outcome['status'].upper()}] {outcome['execution_logs']}", flush=True)
+    return {**outcome, "iteration": iteration}
 
 
 def should_continue(state: GraphState) -> str:
     """Conditional router: loop back to generate or end the graph."""
-    if state["is_passed"] or state["iteration"] >= MAX_ITERATIONS:
+    if (
+        state["is_passed"] or state["iteration"] >= state.get("max_iterations", 3)
+        or state.get("status") in {"runner_error", "dependency_error", "timeout"}
+    ):
         return "end"
     return "generate"
 

@@ -1,5 +1,7 @@
 # WizCoder — Project Context Document
 
+See [README.md](README.md) for the current terminal dashboard, runners, and setup. The notes below describe the earlier standalone workflow.
+
 ## What Is WizCoder?
 
 WizCoder is an **autonomous, self-correcting AI coding agent** built with **LangGraph** (graph-based orchestration) and **multi-provider LLM support** (Groq, Google Gemini, OpenRouter, and local Ollama). Given a natural-language programming task, it:

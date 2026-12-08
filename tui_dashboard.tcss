@@ -1,0 +1,130 @@
+Screen {
+    background: #0b1120;
+    color: #e3ebfa;
+    layout: vertical;
+}
+
+#top {
+    height: 3;
+    background: #132039;
+    border-bottom: solid #2a4364;
+    padding: 1 2 0 2;
+}
+
+#brand { width: 17; }
+#environment { width: 1fr; color: #b8c9e3; text-align: right; }
+
+#body {
+    height: 1fr;
+    padding: 1 1 0 1;
+}
+
+#sidebar {
+    width: 28;
+    height: 1fr;
+    margin-right: 1;
+    background: #101a2e;
+    border: round #293c57;
+    padding: 1;
+}
+
+.section-label { color: #7af4be; text-style: bold; }
+#navigation, #session-list {
+    margin-top: 1;
+    height: auto;
+    border: none;
+    padding: 0;
+    background: #101a2e;
+}
+
+OptionList > .option-list--option-highlighted {
+    background: #233e52;
+    color: #98f7cb;
+    text-style: bold;
+}
+
+OptionList > .option-list--option-hover { background: #21314e; }
+#session-status { dock: bottom; height: 3; color: #92a8c8; }
+
+#main { width: 1fr; height: 1fr; }
+#pages { height: 2fr; min-height: 12; }
+
+.panel {
+    height: 1fr;
+    background: #111c32;
+    border: round #293c57;
+    padding: 0 1;
+    scrollbar-size: 1 1;
+    scrollbar-color: #415c7a;
+    scrollbar-background: #111c32;
+}
+
+.panel-title {
+    margin-top: 1;
+    color: #edf4ff;
+    text-style: bold;
+}
+
+#editor-hint { margin-bottom: 1; color: #9fb2cf; }
+#task {
+    height: 5;
+    border: round #3b5274;
+    background: #0c1527;
+}
+
+TextArea:focus, Input:focus { border: round #7af4be; }
+.field-label { color: #b7c9e4; }
+#output-option, #project-options, #openrouter-options { height: auto; }
+Input { border: round #334967; background: #0c1527; }
+#settings-header { height: auto; }
+#settings-header Label { width: 1fr; }
+.settings-row { height: auto; }
+.setting { width: 1fr; height: auto; margin-right: 1; }
+Select { height: 3; }
+Checkbox { background: #111c32; }
+.actions { height: auto; }
+.actions Button { margin-right: 1; min-width: 10; }
+Button {
+    background: #20334e;
+    color: #e3ebfa;
+    border: solid #395574;
+}
+Button.-primary {
+    background: #7af4be;
+    color: #102820;
+    border: solid #7af4be;
+    text-style: bold;
+}
+Button:focus { border: solid #c4ffe3; }
+Button:disabled { opacity: 45%; }
+
+#activity {
+    margin-top: 1;
+    height: 1fr;
+    min-height: 7;
+    border: round #293c57;
+    background: #0c1527;
+    padding: 0 1;
+}
+
+#activity-heading { height: 1; }
+#activity-heading Label { width: 1fr; }
+#run-status { width: auto; }
+#output-log { height: 1fr; color: #cfddf5; background: #0c1527; scrollbar-size: 1 1; }
+Footer { background: #132039; color: #c3d4ee; }
+
+ApplyDialog { align: center middle; background: #030815 70%; }
+#confirm {
+    width: 48;
+    max-width: 95%;
+    height: auto;
+    padding: 1 2;
+    background: #17253e;
+    border: round #7af4be;
+}
+
+#confirm-title { text-style: bold; margin-bottom: 1; }
+#confirm .actions { margin-top: 1; }
+
+.narrow #sidebar { width: 22; }
+.narrow .repo-action { min-width: 8; }

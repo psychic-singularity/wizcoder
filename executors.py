@@ -1,251 +1,211 @@
 import os
-import re
 import subprocess
 import sys
 import tempfile
-from abc import ABC, abstractmethod
-from pathlib import Path
-from typing import Any, Dict
+import uuid
+from pathlib import Path, PurePosixPath
+from xml.etree import ElementTree
 
+from packaging.requirements import Requirement
 
-class BaseExecutor(ABC):
-    """Abstract base executor interface for running code against test assertions."""
+from artifacts import collect_artifacts, docker_artifact, local_artifact, validate_artifact_paths
+from dependencies import dependency_inputs, prepare_image
 
-    @abstractmethod
-    def execute(self, code: str, test_code: str, requirements: str = "") -> Dict[str, Any]:
-        """
-        Executes code and test_code.
-
-        Args:
-            code: The Python implementation code.
-            test_code: The pytest test suite code.
-            requirements: Pip package names to install before running, one per line.
-
-        Returns:
-            Dict containing:
-                - is_passed (bool): True if tests exit with code 0, False otherwise.
-                - execution_logs (str): Standard output and error output from the runner.
-        """
-        pass
-
-
-MODULE_NOT_FOUND_RE = re.compile(
-    r"(?:ModuleNotFoundError|ImportError):\s+No module named ['\"]([^'\"]+)['\"]"
+PROJECT_BOOTSTRAP = (
+    "import os, shutil, sys\n"
+    "shutil.copytree('/input', '/home/runner/project')\n"
+    "os.chdir('/home/runner/project')\n"
 )
 
-# Common import names that differ from pip package names
-# shortcut: static top mismatches, upgrade to pypi search or importlib metadata if long-tail packages fail
-IMPORT_TO_PIP = {
-    "bs4": "beautifulsoup4",
-    "cv2": "opencv-python",
-    "sklearn": "scikit-learn",
-    "yaml": "pyyaml",
-    "PIL": "pillow",
-    "dotenv": "python-dotenv",
-    "dateutil": "python-dateutil",
-    "google.generativeai": "google-generativeai",
-}
 
 
-def extract_missing_package(logs: str) -> str | None:
-    """Extracts pip package name from ModuleNotFoundError or ImportError traceback."""
-    match = MODULE_NOT_FOUND_RE.search(logs)
-    if not match:
-        return None
-    full_mod = match.group(1).strip()
-    if full_mod in IMPORT_TO_PIP:
-        return IMPORT_TO_PIP[full_mod]
-    raw_mod = full_mod.split(".")[0]
-    if not raw_mod or raw_mod in ("solution", "test_solution"):
-        return None
-    return IMPORT_TO_PIP.get(raw_mod, raw_mod)
+def run_command(args, *, cwd=None, env=None, timeout=60):
+    # Keep the tail of output for diagnostics without buffering the full log in RAM.
+    with tempfile.TemporaryFile() as log:
+        completed = subprocess.run(
+            args, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,
+            timeout=timeout, check=False,
+        )
+        log.seek(max(0, log.tell() - 16_384))
+        return completed.returncode, log.read().decode("utf-8", errors="replace").strip()
 
 
-def _prepare_workspace(temp_dir: str, code: str, test_code: str) -> None:
-    """Writes solution and test files into the workspace directory."""
-    solution_file = Path(temp_dir) / "solution.py"
-    test_file = Path(temp_dir) / "test_solution.py"
+def result(status, logs, **details):
+    return {"status": status, "is_passed": status == "passed", "execution_logs": logs, **details}
 
-    # Make sure tests have convenient access to solution symbols
-    test_header = "import sys, os\nsys.path.insert(0, os.path.abspath('.'))\nfrom solution import *\n\n"
 
-    # Replace any hallucinated imports like `from your_script_file import ...`
-    cleaned_test_code = re.sub(
-        r'from\s+(?:your_script_file|your_script|script)\s+import',
-        'from solution import',
-        test_code
-    )
+def test_result(code, logs, report):
+    try:
+        if report.is_symlink() or report.stat().st_size > 4_000_000:
+            return result("runner_error", "Test report exceeded the size limit.")
+        root = ElementTree.parse(report).getroot()
+        suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+        counts = {key: sum(int(suite.get(key, "0")) for suite in suites)
+                  for key in ("tests", "failures", "errors", "skipped")}
+    except (OSError, ElementTree.ParseError, ValueError):
+        return result("runner_error" if code == 0 else "test_failure", logs or "Pytest produced no test report.")
+    passed = counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"]
+    if code == 0 and passed > 0 and counts["failures"] == counts["errors"] == 0:
+        return result("passed", logs, counts=counts)
+    if code == 0:
+        logs += "\nVerification requires at least one passing test."
+    return result("test_failure", logs, counts=counts)
 
-    solution_file.write_text(code, encoding="utf-8")
-    test_file.write_text(test_header + cleaned_test_code, encoding="utf-8")
+
+def requirements_list(requirements):
+    packages = []
+    for line in requirements.splitlines():
+        line = line.partition("#")[0].strip()
+        if line:
+            requirement = Requirement(line)
+            if requirement.url:
+                raise ValueError("Dependencies must use package names and version specifiers.")
+            packages.append(str(requirement))
+    return packages
+
+
+class BaseExecutor:
+    def execute(self, code, test_code, requirements="", *, artifact_paths=()):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "project"
+            root.mkdir(mode=0o755)
+            root.chmod(0o755)
+            (root / "solution.py").write_text(code, encoding="utf-8")
+            (root / "test_solution.py").write_text(test_code, encoding="utf-8")
+            return self.run_tests(root, ("test_solution.py",), requirements, artifact_paths=artifact_paths)
 
 
 class LocalSubprocessExecutor(BaseExecutor):
-    """Phase 1 Implementation: Executes code using subprocess on the local host."""
+    """Explicitly trusted use with dependencies already installed by the operator."""
 
-    def __init__(self, timeout: int = 20, needs_network: bool = False):
-        self.timeout = timeout if not needs_network else max(timeout, 60)
-        self.needs_network = needs_network
+    def __init__(self, timeout=20):
+        self.timeout = timeout
 
-    def execute(self, code: str, test_code: str, requirements: str = "") -> Dict[str, Any]:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            _prepare_workspace(temp_dir, code, test_code)
-
-            all_pkgs = set(p.strip() for p in requirements.splitlines() if p.strip())
-            if all_pkgs:
-                subprocess.run(
-                    [sys.executable, "-m", "pip", "install", "-q"] + list(all_pkgs),
-                    cwd=temp_dir, capture_output=True, timeout=60,
+    def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
+        del requirements  # Host dependencies are managed by the operator.
+        names = validate_artifact_paths(artifact_paths)
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "report.xml"
+            env = {key: val for key, val in os.environ.items() if key.upper() in {
+                "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME",
+                "USERPROFILE", "LANG", "LC_ALL",
+            }}
+            try:
+                code, logs = run_command(
+                    [sys.executable, "-m", "pytest", f"--junitxml={report}", "--", *paths],
+                    cwd=root, env=env, timeout=self.timeout,
                 )
-
-            attempted_installs = set()
-            max_retries = 3
-
-            for _ in range(max_retries + 1):
-                try:
-                    result = subprocess.run(
-                        [sys.executable, "-m", "pytest", "-v", "test_solution.py"],
-                        cwd=temp_dir,
-                        capture_output=True,
-                        text=True,
-                        timeout=self.timeout,
-                    )
-                    output = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
-                    is_passed = result.returncode == 0
-                except subprocess.TimeoutExpired:
-                    output = f"Execution timed out after {self.timeout} seconds."
-                    is_passed = False
-                    break
-                except Exception as e:
-                    output = f"Execution error: {str(e)}"
-                    is_passed = False
-                    break
-
-                if is_passed:
-                    break
-
-                missing_pkg = extract_missing_package(output)
-                if not missing_pkg or missing_pkg in attempted_installs:
-                    break
-
-                attempted_installs.add(missing_pkg)
-                print(f"[AUTO-INSTALL] Detected missing dependency '{missing_pkg}'. Installing via pip...", flush=True)
-                install_res = subprocess.run(
-                    [sys.executable, "-m", "pip", "install", "-q", missing_pkg],
-                    cwd=temp_dir, capture_output=True, text=True, timeout=60,
-                )
-                if install_res.returncode == 0:
-                    all_pkgs.add(missing_pkg)
-                else:
-                    err = install_res.stderr.strip() or install_res.stdout.strip()
-                    output += f"\n[AUTO-INSTALL FAILED] Failed to install '{missing_pkg}': {err}"
-                    break
-
-            return {
-                "is_passed": is_passed,
-                "execution_logs": output.strip(),
-                "requirements": "\n".join(sorted(all_pkgs)),
-            }
+                return collect_artifacts(test_result(code, logs, report), names,
+                                         lambda name: local_artifact(root, name))
+            except subprocess.TimeoutExpired:
+                return result("timeout", f"Host tests timed out after {self.timeout} seconds.")
+            except OSError as exc:
+                return result("runner_error", str(exc))
 
 
 class DockerSandboxExecutor(BaseExecutor):
-    """Phase 2 Implementation: Executes code inside an isolated Docker container."""
-
-    def __init__(self, image: str = "wizcoder-runner:latest", timeout: int = 20, needs_network: bool = False):
+    def __init__(self, image="wizcoder-runner:latest", timeout=60, allow_network=False,
+                 allow_dependency_downloads=False, lockfile=None):
         self.image = image
-        self.timeout = timeout if not needs_network else max(timeout, 30)
-        self.needs_network = needs_network
+        self.timeout = timeout
+        self.allow_network = allow_network
+        self.allow_dependency_downloads = allow_dependency_downloads
+        self.lockfile = lockfile
 
-    def execute(self, code: str, test_code: str, requirements: str = "") -> Dict[str, Any]:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            _prepare_workspace(temp_dir, code, test_code)
+    @property
+    def npm_project(self):
+        return self.lockfile and PurePosixPath(self.lockfile).name == "package-lock.json"
 
-            mount_path = os.path.abspath(temp_dir)
-            all_pkgs = set(p.strip() for p in requirements.splitlines() if p.strip())
+    def prepare(self, root, requirements=""):
+        inputs = dependency_inputs(root, self.lockfile, requirements_list(requirements))
+        return prepare_image(run_command, self.image, inputs, allow_downloads=self.allow_dependency_downloads)
 
-            if all_pkgs:
-                install_cmd = ["docker", "run", "--rm",
-                               "-v", f"{mount_path}:/app", "-w", "/app",
-                               self.image,
-                               "pip", "install", "-q"] + list(all_pkgs)
-                subprocess.run(install_cmd, capture_output=True, timeout=60)
+    def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
+        try:
+            names = validate_artifact_paths(artifact_paths)
+            image = self.prepare(root, requirements)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            return result("dependency_error", str(exc))
+        report_path = "/home/runner/pytest-report.xml"
+        script = PROJECT_BOOTSTRAP + (
+            "os.execv(sys.executable, [sys.executable, '-m', 'pytest', "
+            f"'--junitxml={report_path}', '--', *sys.argv[1:]])\n"
+        )
+        return self.run_container(
+            root, ["python", "-c", script, *paths], report_path=report_path,
+            allow_network=self.allow_network, artifact_paths=names, image=image,
+        )
 
-            cmd = [
-                "docker",
-                "run",
-                "--rm",
-            ]
+    def run_test_command(self, root, command):
+        try:
+            image = self.prepare(root)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            return result("dependency_error", str(exc))
+        directory = PurePosixPath(self.lockfile).parent.as_posix() if self.npm_project else "."
+        return self.run_shell(root, command, image=image, directory=directory, npm=bool(self.npm_project))
 
-            if not self.needs_network:
-                cmd += ["--network", "none"]
+    def run_shell(self, root, command, *, image=None, directory=".", npm=False):
+        script = PROJECT_BOOTSTRAP + (
+            "os.chdir(sys.argv[2])\n"
+            "if sys.argv[3] == 'npm' and os.path.isdir('/opt/wizcoder-node/node_modules'):\n"
+            "    os.symlink('/opt/wizcoder-node/node_modules', 'node_modules')\n"
+            "os.execv('/bin/bash', ['/bin/bash', '--noprofile', '--norc', '-c', sys.argv[1]])\n"
+        )
+        return self.run_container(
+            root, ["python", "-c", script, command, directory, "npm" if npm else ""], image=image,
+        )
 
-            cmd += [
-                "--memory", "512m" if self.needs_network else "256m",
-                "--cpus", "1.0",
-                "-v", f"{mount_path}:/app",
-                "-w", "/app",
-                self.image,
-                "python", "-m", "pytest", "-v", "test_solution.py",
-            ]
-
-            attempted_installs = set()
-            max_retries = 3
-
-            for _ in range(max_retries + 1):
-                try:
-                    result = subprocess.run(
-                        cmd,
-                        capture_output=True,
-                        text=True,
-                        timeout=self.timeout,
-                    )
-                    output = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
-                    is_passed = result.returncode == 0
-                except subprocess.TimeoutExpired:
-                    output = f"Docker execution timed out after {self.timeout} seconds."
-                    is_passed = False
-                    break
-                except Exception as e:
-                    output = f"Docker sandbox execution error: {str(e)}"
-                    is_passed = False
-                    break
-
-                if is_passed:
-                    break
-
-                missing_pkg = extract_missing_package(output)
-                if not missing_pkg or missing_pkg in attempted_installs:
-                    break
-
-                attempted_installs.add(missing_pkg)
-                print(f"[AUTO-INSTALL] Docker: Detected missing dependency '{missing_pkg}'. Installing via pip...", flush=True)
-                install_cmd = [
-                    "docker", "run", "--rm",
-                    "-v", f"{mount_path}:/app", "-w", "/app",
-                    self.image,
-                    "pip", "install", "-q", missing_pkg,
-                ]
-                install_res = subprocess.run(install_cmd, capture_output=True, text=True, timeout=60)
-                if install_res.returncode == 0:
-                    all_pkgs.add(missing_pkg)
-                else:
-                    err = install_res.stderr.strip() or install_res.stdout.strip()
-                    output += f"\n[AUTO-INSTALL FAILED] Docker failed to install '{missing_pkg}': {err}"
-                    break
-
-            return {
-                "is_passed": is_passed,
-                "execution_logs": output.strip(),
-                "requirements": "\n".join(sorted(all_pkgs)),
-            }
+    def run_container(self, root, command, *, report_path=None, allow_network=False, artifact_paths=(), image=None):
+        name = f"wizcoder-{uuid.uuid4().hex}"
+        mount = f"type=bind,source={Path(root).resolve()},target=/input,readonly"
+        network = "bridge" if allow_network else "none"
+        try:
+            code, logs = run_command([
+                "docker", "create", "--name", name, "--pull", "never", "--network", network,
+                "--memory", "768m", "--cpus", "1", "--pids-limit", "256", "--init",
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
+                "--mount", mount, "--user", "10001:10001", image or self.image, *command,
+            ], timeout=15)
+            if code:
+                return result("runner_error", logs)
+            code, logs = run_command(["docker", "start", "-a", name], timeout=self.timeout)
+            status, exit_code = run_command(
+                ["docker", "inspect", "--format", "{{.State.ExitCode}}", name], timeout=10,
+            )
+            if status or not exit_code.isdecimal():
+                return result("runner_error", logs or exit_code)
+            if not report_path:
+                return result("passed" if code == int(exit_code) == 0 else "command_failure", logs)
+            with tempfile.TemporaryDirectory() as folder:
+                report = Path(folder) / "report.xml"
+                copied, copy_logs = run_command(["docker", "cp", f"{name}:{report_path}", str(report)], timeout=10)
+                if copied:
+                    return result("runner_error", logs or copy_logs)
+                return collect_artifacts(test_result(code or int(exit_code), logs, report),
+                                         artifact_paths, lambda path: docker_artifact(name, path))
+        except subprocess.TimeoutExpired:
+            try:
+                _, recent = run_command(["docker", "logs", "--tail", "40", name], timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                recent = ""
+            return result("timeout", f"Docker run timed out after {self.timeout} seconds.\n{recent}".strip())
+        except OSError as exc:
+            return result("runner_error", str(exc))
+        finally:
+            try:
+                run_command(["docker", "rm", "-f", name], timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
-if __name__ == "__main__":
-    # Assert self-checks for regex parser
-    assert extract_missing_package("E   ModuleNotFoundError: No module named 'bs4'") == "beautifulsoup4"
-    assert extract_missing_package("ImportError: No module named 'cv2'") == "opencv-python"
-    assert extract_missing_package("ModuleNotFoundError: No module named 'sklearn.metrics'") == "scikit-learn"
-    assert extract_missing_package("ModuleNotFoundError: No module named 'google.generativeai'") == "google-generativeai"
-    assert extract_missing_package("ModuleNotFoundError: No module named 'solution'") is None
-    assert extract_missing_package("AssertionError: assert 1 == 2") is None
-    print("[PASS] extract_missing_package self-checks passed.")
+def executor_for(mode, *, allow_network=False, image="wizcoder-runner:latest",
+                 allow_dependency_downloads=False, lockfile=None):
+    if mode == "docker":
+        return DockerSandboxExecutor(
+            image=image, allow_network=allow_network, allow_dependency_downloads=allow_dependency_downloads,
+            lockfile=lockfile,
+        )
+    if mode == "local":
+        return LocalSubprocessExecutor()
+    raise ValueError(f"Unknown executor {mode!r}. Choose docker or local.")

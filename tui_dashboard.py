@@ -19,6 +19,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, ContentSwitcher, Footer, Input, Label, OptionList, RichLog, Select, Static, TextArea
 from textual.widgets.option_list import Option
 
+from dependencies import BROWSER_RUNNER
 from repo_cli import runner_settings
 from sessions import Session, list_sessions
 
@@ -28,7 +29,6 @@ OPENROUTER_MODELS = [
     ("OpenRouter Free Router", "openrouter/free"),
     ("Particle-1 Free", "particle-ai/particle-1:free"),
 ]
-BROWSER_IMAGE = "wizcoder-browser:latest"
 SESSION_LINE = re.compile(r"Session ([\da-f]{12})\s*$")
 
 
@@ -67,6 +67,11 @@ class WizCoderApp(App):
         self.defaults = defaults
         self.session_id = defaults.session
         self.mode = "repo" if defaults.project or defaults.session else "generate"
+        permission = defaults.allow_dependency_downloads
+        self.dependency_downloads = {
+            "generate": permission is not False,
+            "repo": permission is True,
+        }
         self.busy = False
 
     def compose(self) -> ComposeResult:
@@ -121,10 +126,10 @@ class WizCoderApp(App):
                             with Vertical(classes="setting"):
                                 yield Label("Runner", classes="field-label")
                                 yield Select(
-                                    [("Docker · Python", "docker"), ("Docker · Browser + charts", "browser"),
+                                    [("Docker · Auto", "docker"), ("Docker · Browser + charts", "browser"),
                                      ("Local · trusted code only", "local")],
                                     value="browser" if self.defaults.executor == "docker"
-                                    and self.defaults.runner_image == BROWSER_IMAGE else self.defaults.executor,
+                                    and self.defaults.runner_image == BROWSER_RUNNER else self.defaults.executor,
                                     allow_blank=False, id="executor",
                                 )
                         with Vertical(id="openrouter-options"):
@@ -134,12 +139,12 @@ class WizCoderApp(App):
                         yield Input(placeholder="Optional — overrides the preset or environment", id="model")
                         yield Label("Runner image override", classes="field-label")
                         yield Input(
-                            value=self.defaults.runner_image if self.defaults.runner_image not in (None, BROWSER_IMAGE)
+                            value=self.defaults.runner_image if self.defaults.runner_image not in (None, BROWSER_RUNNER)
                             else "",
                             placeholder="Optional, use the selected runner image", id="runner-image",
                         )
                         yield Checkbox("Allow dependency downloads during setup",
-                                       value=self.defaults.allow_dependency_downloads, id="dependencies")
+                                       value=self.dependency_downloads[self.mode], id="dependencies")
                         yield Checkbox("Allow network access during pytest",
                                        value=self.defaults.allow_network, id="network")
                     with VerticalScroll(id="sessions", classes="panel"):
@@ -179,6 +184,10 @@ class WizCoderApp(App):
             self.query_one(setting, Checkbox).disabled = runner == "local"
 
     def select_mode(self, mode):
+        if mode != self.mode:
+            checkbox = self.query_one("#dependencies", Checkbox)
+            self.dependency_downloads[self.mode] = checkbox.value
+            checkbox.value = self.dependency_downloads[mode]
         self.mode = mode
         repo = mode == "repo"
         self.query_one("#pages", ContentSwitcher).current = "editor"
@@ -280,7 +289,7 @@ class WizCoderApp(App):
             lockfile=value("#lockfile") or None,
             output=Path(value("#output") or "output.py").expanduser(),
             artifact=value("#artifact"),
-            runner_image=value("#runner-image") or (BROWSER_IMAGE if runner == "browser" else None),
+            runner_image=value("#runner-image") or (BROWSER_RUNNER if runner == "browser" else None),
             allow_network=runner != "local" and self.query_one("#network", Checkbox).value,
             allow_dependency_downloads=runner != "local" and self.query_one("#dependencies", Checkbox).value,
             requirements=self.defaults.requirements,
@@ -302,10 +311,9 @@ class WizCoderApp(App):
                    "--executor", options.executor]
         if options.runner_image:
             command.extend(["--runner-image", options.runner_image])
-        for name, enabled in (("--allow-network", options.allow_network),
-                              ("--allow-dependency-downloads", options.allow_dependency_downloads)):
-            if enabled:
-                command.append(name)
+        if options.allow_network:
+            command.append("--allow-network")
+        command.append("--allow-dependency-downloads" if options.allow_dependency_downloads else "--offline-dependencies")
         if repo:
             command.extend(["--project", str(options.project), "--sessions-dir", str(self.defaults.sessions_dir)])
             command.extend(["--session", self.session_id] if self.session_id else ["--save-session"])

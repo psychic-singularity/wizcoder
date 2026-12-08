@@ -47,8 +47,8 @@ def generate(args):
         "task": task, "code": "", "test_code": "", "requirements": "",
         "execution_logs": "", "is_passed": False, "iteration": 0, "needs_network": False,
         "max_iterations": limit, "executor_mode": args.executor, "allow_network": args.allow_network,
-        "allow_dependency_downloads": args.allow_dependency_downloads,
-        "runner_image": args.runner_image or "wizcoder-runner:latest", "acceptance_tests": acceptance_tests, "artifact_paths": artifacts,
+        "allow_dependency_downloads": args.allow_dependency_downloads is not False,
+        "runner_image": args.runner_image or "", "acceptance_tests": acceptance_tests, "artifact_paths": artifacts,
     }, config={"recursion_limit": 2 * limit + 2})
     if args.bundle:
         export_bundle(args.bundle, result)
@@ -67,8 +67,12 @@ def add_runner_options(parser):
                         help="Only select local for code you trust. Host network access is unrestricted.")
     parser.add_argument("--allow-network", action="store_true",
                         help="Enable network access for Docker pytest.")
-    parser.add_argument("--allow-dependency-downloads", action="store_true",
-                        help="Allow Docker to prepare dependencies from the package registry.")
+    dependency_flags = parser.add_mutually_exclusive_group()
+    dependency_flags.add_argument("--allow-dependency-downloads", action="store_true",
+                                  help="Allow package downloads (the default for Docker generation).")
+    dependency_flags.add_argument("--offline-dependencies", action="store_false", dest="allow_dependency_downloads",
+                                  help="Use only installed or cached dependencies.")
+    parser.set_defaults(allow_dependency_downloads=None)
     parser.add_argument("--runner-image")
 
 

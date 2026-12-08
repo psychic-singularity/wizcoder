@@ -9,7 +9,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from executors import executor_for
+from executors import executor_for, generated_runner_image
 from langgraph.graph import StateGraph, END
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -217,7 +217,9 @@ def generate_or_fix_code(state: GraphState) -> dict:
             "You are an expert Python debugging engineer. "
             "The previous code or tests failed with errors during execution. "
             "Analyze the failure logs, identify the root cause, and produce fixed implementation code "
-            "while preserving all acceptance assertions.\n\n"
+            "while preserving all acceptance assertions. "
+            "Return the complete list of required PyPI distributions in requirements. "
+            "If an import is missing, identify its actual distribution name and update the list.\n\n"
             "If the code uses Selenium, ensure:\n"
             "- Use bundled /usr/bin/chromium and Service('/usr/bin/chromedriver') when available.\n"
             "- Use native `driver = webdriver.Chrome(options=options)` (do NOT use webdriver_manager)\n"
@@ -231,6 +233,7 @@ def generate_or_fix_code(state: GraphState) -> dict:
             f"Original Task: {task}\n\n"
             f"--- Current Code ---\n{current_code}\n\n"
             f"--- Current Tests ---\n{current_tests}\n\n"
+            f"--- Current Requirements ---\n{state.get('requirements', '')}\n\n"
             f"--- Pytest Execution Logs & Failure Traceback ---\n{execution_logs}\n\n"
             "Please fix the implementation so it passes the acceptance tests."
         )
@@ -325,14 +328,17 @@ def execute_code(state: GraphState) -> dict:
         print(f"[INVALID PYTHON] {validation_error}", flush=True)
         return {"status": "invalid_python", "execution_logs": validation_error, "iteration": iteration}
     executor_type = state.get("executor_mode") or os.getenv("WIZCODER_EXECUTOR", "docker")
+    requirements = state.get("requirements", "")
+    image = state.get("runner_image") or generated_runner_image(requirements)
     executor = executor_for(
         executor_type, allow_network=state.get("allow_network", False),
-        allow_dependency_downloads=state.get("allow_dependency_downloads", False),
-        image=state.get("runner_image", "wizcoder-runner:latest"),
+        allow_dependency_downloads=state.get("allow_dependency_downloads", True),
+        image=image, build_runner=True,
     )
-    print(f"[EXECUTING] Running pytest ({executor_type})...", flush=True)
+    runner = image if executor_type == "docker" else executor_type
+    print(f"[EXECUTING] Running pytest ({runner})...", flush=True)
     outcome = executor.execute(
-        state["code"], state["test_code"], state.get("requirements", ""),
+        state["code"], state["test_code"], requirements,
         artifact_paths=state.get("artifact_paths", ()),
     )
     print(f"[{outcome['status'].upper()}] {outcome['execution_logs']}", flush=True)
@@ -341,9 +347,13 @@ def execute_code(state: GraphState) -> dict:
 
 def should_continue(state: GraphState) -> str:
     """Conditional router: loop back to generate or end the graph."""
+    can_install = state.get("allow_dependency_downloads", True) and state.get(
+        "executor_mode", os.getenv("WIZCODER_EXECUTOR", "docker"),
+    ) == "docker"
     if (
         state["is_passed"] or state["iteration"] >= state.get("max_iterations", 3)
-        or state.get("status") in {"runner_error", "dependency_error", "timeout"}
+        or state.get("status") in {"runner_error", "timeout"}
+        or (state.get("status") == "dependency_error" and not can_install)
     ):
         return "end"
     return "generate"

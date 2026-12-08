@@ -11,6 +11,10 @@ from packaging.requirements import Requirement
 
 from workspace import relative_path, safe_path
 
+PYTHON_RUNNER = "wizcoder-runner:latest"
+BROWSER_RUNNER = "wizcoder-browser:latest"
+BUILTIN_RUNNER_FILES = {PYTHON_RUNNER: "Dockerfile", BROWSER_RUNNER: "Dockerfile.browser"}
+
 IMAGE_HEADER = "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nUSER root\n"
 PYTHON_SETUP = (
     "COPY requirements.txt /tmp/wizcoder-requirements.txt\n"
@@ -98,6 +102,25 @@ def dependency_inputs(root, lockfile, packages):
     }
 
 
+def ensure_builtin_runner(run_command, image):
+    recipe = BUILTIN_RUNNER_FILES.get(image)
+    if recipe is None:
+        return
+    status, _ = run_command(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=15)
+    if status == 0:
+        return
+    if image == BROWSER_RUNNER:
+        ensure_builtin_runner(run_command, PYTHON_RUNNER)
+    print(f"[SETUP] Building {image} for the first time...", flush=True)
+    # Send only the project-owned runner recipe. No checkout or generated code is mounted.
+    with tempfile.TemporaryDirectory() as folder:
+        dockerfile = Path(folder) / "Dockerfile"
+        dockerfile.write_bytes(Path(__file__).with_name(recipe).read_bytes())
+        status, logs = run_command(["docker", "build", "--tag", image, folder], timeout=420)
+    if status:
+        raise ValueError(f"Could not build runner {image}: {logs}")
+
+
 def prepare_image(run_command, base, inputs, *, allow_downloads):
     if inputs is None:
         return base
@@ -115,6 +138,7 @@ def prepare_image(run_command, base, inputs, *, allow_downloads):
         return image
     if not allow_downloads:
         raise ValueError("Dependencies are not cached. Re-run with --allow-dependency-downloads to prepare them.")
+    print("[SETUP] Installing dependencies in Docker...", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         (root / "Dockerfile").write_text(dockerfile, encoding="utf-8")

@@ -20,8 +20,10 @@ class Model:
         return self
 
     def stream(self, messages):
-        code, tests = next(self.solutions)
-        yield agent.CodeGenerationOutput(reasoning="fixture", code=code, test_code=tests)
+        code, tests, *packages = next(self.solutions)
+        yield agent.CodeGenerationOutput(
+            reasoning="fixture", code=code, test_code=tests, requirements=packages[0] if packages else "",
+        )
 
 
 def test_local_future_import_and_skipped_only():
@@ -118,3 +120,24 @@ def test_local_runner_reports_missing_dependency_before_running_tests():
     )
     assert outcome["status"] == "dependency_error"
     assert "wizcoder-test-package-missing==1.0" in outcome["execution_logs"]
+
+
+
+@pytest.mark.skipif(not os.getenv("WIZCODER_DOCKER_NETWORK_TEST"), reason="requires PyPI downloads")
+def test_generation_installs_a_missing_dependency_without_flags(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIZCODER_MAX_ITERATIONS", "2")
+    code = "import humanize\n\ndef format_number(n):\n    return humanize.intcomma(n)\n"
+    tests = """import socket
+from solution import format_number
+
+
+def test_format_number():
+    assert format_number(10000) == '10,000'
+    assert {name for _, name in socket.if_nameindex()} == {'lo'}
+"""
+    fixture = Model([(code, tests), (code, "", "humanize==4.11.0")])
+    path = tmp_path / "answer.py"
+    with patch.object(agent, "get_llm", return_value=fixture):
+        assert main.main(["--executor", "docker", "--runner-image", os.environ["WIZCODER_DOCKER_TEST"],
+                          "--output", str(path), "Format a number with humanize"]) == 0
+    assert path.exists()

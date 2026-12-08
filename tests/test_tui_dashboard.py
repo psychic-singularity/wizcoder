@@ -11,7 +11,7 @@ from tui_dashboard import ApplyDialog, WizCoderApp
 def options(tmp_path, **overrides):
     return Namespace(**{
         "session": None, "project": None, "executor": "docker", "lockfile": None,
-        "runner_image": None, "allow_dependency_downloads": False, "allow_network": False,
+        "runner_image": None, "allow_dependency_downloads": None, "allow_network": False,
         "requirements": None, "test_command": None, "allow_shell": False, "context_window": None,
         "sessions_dir": tmp_path,
         **overrides,
@@ -45,7 +45,7 @@ def test_keyboard_navigation_and_generation(tmp_path, monkeypatch):
             app.query_one("#provider", Select).value = "openrouter"
             app.query_one("#openrouter-model", Select).value = "openrouter/free"
             app.query_one("#executor", Select).value = "browser"
-            app.query_one("#dependencies", Checkbox).value = True
+            assert app.query_one("#dependencies", Checkbox).value is True
             assert await pilot.click("#back")
             assert app.query_one("#pages", ContentSwitcher).current == "editor"
             app.query_one("#task", TextArea).load_text("Add two numbers")
@@ -97,6 +97,7 @@ def test_session_selection_and_apply_confirmation(tmp_path, monkeypatch):
             await pilot.press("f3", "down", "enter")
             assert app.mode == "repo"
             assert app.session_id == folder.name
+            assert app.query_one("#dependencies", Checkbox).value is False
             assert app.query_one("#project", Input).value == str(checkout)
             def cancel_is_focused():
                 return isinstance(app.screen, ApplyDialog) and getattr(app.screen.focused, "id", None) == "cancel"

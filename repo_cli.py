@@ -40,7 +40,7 @@ def runner_settings(args):
     image = args.runner_image or ("wizcoder-node:latest" if npm else "wizcoder-runner:latest")
     executor = executor_for(
         args.executor, allow_network=args.allow_network, image=image,
-        allow_dependency_downloads=args.allow_dependency_downloads, lockfile=lock.as_posix() if lock else None,
+        allow_dependency_downloads=bool(args.allow_dependency_downloads), lockfile=lock.as_posix() if lock else None,
     )
     verification_key = hashlib.sha256(json.dumps([
         args.executor, image, args.allow_network, requirements, lock.as_posix() if lock else None,

@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 from packaging.requirements import Requirement
 
 from artifacts import collect_artifacts, docker_artifact, local_artifact, validate_artifact_paths
-from dependencies import dependency_inputs, prepare_image
+from dependencies import BROWSER_RUNNER, PYTHON_RUNNER, dependency_inputs, ensure_builtin_runner, prepare_image
 
 PROJECT_BOOTSTRAP = (
     "import os, shutil, sys\n"
@@ -63,6 +63,14 @@ def requirements_list(requirements):
                 raise ValueError("Dependencies must use package names and version specifiers.")
             packages.append(str(requirement))
     return packages
+
+
+def generated_runner_image(requirements):
+    try:
+        packages = requirements_list(requirements)
+    except ValueError:
+        return PYTHON_RUNNER  # The runner will report the invalid declaration.
+    return BROWSER_RUNNER if any(Requirement(line).name.lower() == "selenium" for line in packages) else PYTHON_RUNNER
 
 
 class BaseExecutor:
@@ -124,19 +132,20 @@ class LocalSubprocessExecutor(BaseExecutor):
 
 class DockerSandboxExecutor(BaseExecutor):
     def __init__(self, image="wizcoder-runner:latest", timeout=60, allow_network=False,
-                 allow_dependency_downloads=False, lockfile=None):
+                 allow_dependency_downloads=False, lockfile=None, build_runner=False):
         self.image = image
         self.timeout = timeout
         self.allow_network = allow_network
         self.allow_dependency_downloads = allow_dependency_downloads
         self.lockfile = lockfile
+        self.build_runner = build_runner
 
     @property
     def npm_project(self):
         return self.lockfile and PurePosixPath(self.lockfile).name == "package-lock.json"
 
     def prepare(self, root, requirements=""):
-        packages = requirements_list(requirements)
+        packages = sorted(set(requirements_list(requirements)))
         if packages and not self.lockfile:
             plan = (
                 "import json, subprocess, sys\n"
@@ -156,6 +165,11 @@ class DockerSandboxExecutor(BaseExecutor):
         return prepare_image(run_command, self.image, inputs, allow_downloads=self.allow_dependency_downloads)
 
     def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
+        if self.build_runner and self.allow_dependency_downloads:
+            try:
+                ensure_builtin_runner(run_command, self.image)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                return result("runner_error", str(exc))
         try:
             names = validate_artifact_paths(artifact_paths)
             image = self.prepare(root, requirements)
@@ -235,11 +249,11 @@ class DockerSandboxExecutor(BaseExecutor):
 
 
 def executor_for(mode, *, allow_network=False, image="wizcoder-runner:latest",
-                 allow_dependency_downloads=False, lockfile=None):
+                 allow_dependency_downloads=False, lockfile=None, build_runner=False):
     if mode == "docker":
         return DockerSandboxExecutor(
             image=image, allow_network=allow_network, allow_dependency_downloads=allow_dependency_downloads,
-            lockfile=lockfile,
+            lockfile=lockfile, build_runner=build_runner,
         )
     if mode == "local":
         return LocalSubprocessExecutor()

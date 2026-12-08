@@ -112,3 +112,24 @@ def test_node_lock_skips_install_scripts_and_runs_offline(tmp_path):
     assert (project / "number.cjs").read_text(encoding="utf-8").strip() == "module.exports = 5;"
     verified = DockerSandboxExecutor(image=image, lockfile="package-lock.json").run_test_command(project, "npm test")
     assert verified["is_passed"], verified["execution_logs"]
+
+
+
+def test_cold_browser_runner_build_uses_only_bundled_recipes():
+    from pathlib import Path
+
+    from dependencies import BROWSER_RUNNER, PYTHON_RUNNER, ensure_builtin_runner
+
+    built = []
+
+    def command(args, **kwargs):
+        if args[1:3] == ["image", "inspect"]:
+            return 1, "Missing test image"
+        context = Path(args[-1])
+        assert sorted(path.name for path in context.iterdir()) == ["Dockerfile"]
+        built.append((args[3], (context / "Dockerfile").read_text()))
+        return 0, ""
+
+    ensure_builtin_runner(command, BROWSER_RUNNER)
+    assert [image for image, _ in built] == [PYTHON_RUNNER, BROWSER_RUNNER]
+    assert "chromium-driver" in built[1][1]

@@ -38,8 +38,10 @@ def test_browser():
     monkeypatch.setattr("agent.get_llm", lambda: model)
     monkeypatch.setenv("WIZCODER_MAX_ITERATIONS", "1")
     bundle = tmp_path / "run"
+    image = os.environ["WIZCODER_BROWSER_TEST"]
+    runner = [] if image == "wizcoder-browser:latest" else ["--runner-image", image]
     assert main([
-        "--executor", "docker", "--runner-image", os.environ["WIZCODER_BROWSER_TEST"],
+        "--executor", "docker", "--offline-dependencies", *runner,
         "--bundle", str(bundle), "--artifact", "prices.png", "--output", str(tmp_path / "solution.py"),
         "Render sample prices from a local browser page",
     ]) == 0

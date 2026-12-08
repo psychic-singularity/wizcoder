@@ -11,7 +11,6 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
-docker build -t wizcoder-runner:latest .
 ```
 
 The example config uses local Ollama. Start Ollama and pull the configured model, or set `LLM_PROVIDER=groq` and `GROQ_API_KEY`, or `LLM_PROVIDER=gemini` and `GEMINI_API_KEY`. The corresponding `*_MODEL` setting overrides the model. For Ollama, set OLLAMA_REQUEST_TIMEOUT or OLLAMA_NUM_PREDICT to tune generation on your machine. The provider receives the prompt and any file content or test logs that the agent reads.
@@ -32,6 +31,8 @@ Particle-1 Free is the default because it is tuned for coding agents and OpenRou
 OpenRouter works with standalone generation, `repo`, and `tui`. Model API requests run from the CLI host. Docker’s network flags control the test workload separately.
 
 
+WizCoder builds missing bundled runner images on the first Docker generation run. Docker must be running.
+
 ## Terminal dashboard
 
 Run `python main.py` in an interactive terminal, or launch it explicitly with `python main.py tui`. Use the arrow keys and Enter to choose a workflow. Use Tab to move between fields and buttons.
@@ -43,7 +44,7 @@ Run `python main.py` in an interactive terminal, or launch it explicitly with `p
 
 Use `Ctrl+Enter` to run, `F2` for settings, and `F3` for saved sessions. You can also use the **Run task** button. The output panel shows model and test output while a task is running. Start with `python main.py tui --classic` if you prefer the line-oriented console and session slash commands.
 
-For a browser task that produces a chart, choose **Docker · Browser + charts** in Settings and enable **Allow network access during pytest** if the test visits a live site. Enter a filename such as `prices.png` in **Artifact file** and ask for that file in the task. WizCoder saves it under `runs/<run-id>/artifacts/` and prints the bundle path. Enable dependency downloads only if the task needs packages beyond the preinstalled browser and chart libraries.
+For a browser task that produces a chart, use **Docker · Auto**. WizCoder selects its browser image when the generated solution declares Selenium. Enable **Allow network access during pytest** if the test visits a live site. Enter a filename such as `prices.png` in **Artifact file** and ask for that file in the task. WizCoder saves it under `runs/<run-id>/artifacts/` and prints the bundle path.
 
 ## Generate one solution
 
@@ -53,7 +54,7 @@ python main.py --tests acceptance.py --output result.py 'Implement the function 
 python main.py --bundle runs/plot --artifact plot.png 'Generate a function that writes plot.png and test it'
 ```
 
-Tests import the implementation from `solution`. WizCoder keeps the first valid acceptance tests fixed across retries, or uses your `--tests` file. Use `--allow-dependency-downloads` on the first run if the task needs third-party Python wheels. A passing run publishes `output.py` by default. A failing run exits nonzero. An explicitly requested bundle includes the final source, tests, requirements, logs, status and up to five named files produced by passing tests.
+Tests import the implementation from `solution`. WizCoder keeps the first valid acceptance tests fixed across retries, or uses your `--tests` file. For Docker generation, WizCoder installs needed Python wheels automatically in a separate dependency image. When an import fails, the next repair attempt can add the missing distribution. The dependency image is cached and tests run offline by default. Use `--offline-dependencies` to restrict setup to already installed or cached packages. A passing run publishes `output.py` by default. A failing run exits nonzero. An explicitly requested bundle includes the final source, tests, requirements, logs, status and up to five named files produced by passing tests.
 
 ## Work across a repository
 
@@ -72,7 +73,7 @@ The classic console accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/
 ## Runner options
 
 - Docker is the default. Tests run as a non-root user against a disposable copy with networking disabled.
-- Use `--allow-dependency-downloads` to let Docker download dependencies during setup. Use `--allow-network` only when the pytest run itself needs network access. Custom verification commands and the shell tool run offline.
+- Docker generation enables dependency downloads by default. Repo mode requires `--allow-dependency-downloads` for setup downloads. Use `--allow-network` only when the pytest run itself needs network access. Custom verification commands and the shell tool run offline.
 - `--allow-shell` lets the model run Bash on disposable offline Docker copies. Shell writes disappear with the copy. `--test-command` sets an operator-chosen offline verification command for repos that use a test runner other than pytest. Use a custom runner image that contains the required tools and dependencies.
 - `--executor local` runs trusted Python code with host permissions and the dependencies from your active environment.
 
@@ -94,11 +95,10 @@ After the first setup, omit `--allow-dependency-downloads` to use the cached ima
 ### Browser runner
 
 ```powershell
-docker build -f Dockerfile.browser -t wizcoder-browser:latest .
-python main.py --runner-image wizcoder-browser:latest --allow-dependency-downloads --allow-network 'Write and test a Selenium script for my public demo page'
+python main.py --allow-network 'Write and test a Selenium script for my public demo page'
 ```
 
-The browser image includes Chromium, a matching ChromeDriver, Selenium, and Matplotlib. The smoke test reads a local data page and exports a chart with network access disabled. The Docker runner reuses compatible preinstalled packages for ordinary requirements.
+WizCoder builds its bundled browser image on first use if it is missing. It includes Chromium, a matching ChromeDriver, Selenium, and Matplotlib. The smoke test reads a local data page and exports a chart with network access disabled. The Docker runner reuses compatible preinstalled packages for ordinary requirements.
 
 ## Checks
 

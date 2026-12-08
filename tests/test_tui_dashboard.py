@@ -86,7 +86,8 @@ def test_session_selection_and_apply_confirmation(tmp_path, monkeypatch):
             assert app.query_one("#project", Input).value == str(checkout)
             app.query_one("#apply", Button).press()
             await pilot.pause()
-            await pilot.click("#cancel")
+            assert app.screen.focused.id == "cancel"
+            await pilot.press("enter")
             assert requested == []
             app.query_one("#apply", Button).press()
             await pilot.pause()

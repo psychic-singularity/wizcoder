@@ -31,6 +31,7 @@ SESSION_LINE = re.compile(r"Session ([\da-f]{12})\s*$")
 
 
 class ApplyDialog(ModalScreen[bool]):
+    AUTO_FOCUS = "#cancel"
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def compose(self) -> ComposeResult:
@@ -40,9 +41,6 @@ class ApplyDialog(ModalScreen[bool]):
             with Horizontal(classes="actions"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Apply patch", id="confirm-apply", variant="primary")
-
-    def on_mount(self):
-        self.query_one("#cancel").focus()
 
     def on_button_pressed(self, event: Button.Pressed):
         self.dismiss(event.button.id == "confirm-apply")
@@ -238,7 +236,7 @@ class WizCoderApp(App):
             self.query_one("#task", TextArea).focus()
 
     @on(Button.Pressed)
-    def press_button(self, event: Button.Pressed):
+    async def press_button(self, event: Button.Pressed):
         match event.button.id:
             case "run":
                 self.action_run_task()
@@ -252,7 +250,9 @@ class WizCoderApp(App):
             case "apply":
                 if self.session_id and not self.busy:
                     options, session_id = self.options(), self.session_id
-                    self.push_screen(ApplyDialog(), lambda accepted: self.start_apply(options, session_id) if accepted else None)
+                    await self.push_screen(
+                        ApplyDialog(), lambda accepted: self.start_apply(options, session_id) if accepted else None,
+                    )
 
     def options(self):
         value = lambda selector: self.query_one(selector, Input).value.strip()

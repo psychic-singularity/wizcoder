@@ -64,23 +64,28 @@ def main(argv=None):
     from repo_cli import add_project_options, repo_command
 
     tokens = list(sys.argv[1:] if argv is None else argv)
-    repo_mode = tokens[:1] == ["repo"]
+    mode = tokens[0] if tokens and tokens[0] in {"repo", "tui"} else "generate"
+    repo_mode = mode != "generate"
     if repo_mode:
         tokens.pop(0)
     parser = argparse.ArgumentParser(
         description="Work across an existing Git checkout." if repo_mode else __doc__,
-        prog="wizcoder repo" if repo_mode else "wizcoder",
-        epilog=None if repo_mode else "Use 'wizcoder repo --help' for multi-file repository tasks.",
+        prog=f"wizcoder {mode}" if repo_mode else "wizcoder",
+        epilog=None if repo_mode else "Use 'wizcoder repo --help' or 'wizcoder tui --help' for repository tasks.",
     )
     add_runner_options(parser)
     if repo_mode:
         add_project_options(parser)
-        parser.add_argument("--patch", type=Path, help="Save the proposed diff.")
-        parser.add_argument("--apply", action="store_true", help="Apply the verified diff to the checkout.")
+        parser.set_defaults(tui=mode == "tui")
+        if mode == "repo":
+            parser.add_argument("--patch", type=Path, help="Save the proposed diff.")
+            parser.add_argument("--apply", action="store_true", help="Apply the verified diff to the checkout.")
+            parser.add_argument("--save-session", action="store_true", help="Save the run as a new session.")
     else:
         parser.add_argument("--output", type=Path, default=Path("output.py"))
         parser.add_argument("--tests", type=Path, help="Existing acceptance tests that must pass.")
-    parser.add_argument("task", nargs="*")
+    if mode != "tui":
+        parser.add_argument("task", nargs="*")
     args = parser.parse_args(tokens)
     try:
         executor_for(args.executor)  # Validate configuration before invoking the provider.

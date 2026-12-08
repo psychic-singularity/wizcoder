@@ -91,10 +91,10 @@ class Workspace:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(encoded)
 
-    def patch(self):
+    def patch(self, base="baseline"):
         diff = git(
             ["-c", "core.quotePath=false", "diff", "--no-index", "--no-ext-diff",
-             "--no-textconv", "--binary", "--", "baseline", "draft"],
+             "--no-textconv", "--binary", "--", base, "draft"],
             self.directory, allowed=(0, 1),
         )
         output = []
@@ -105,7 +105,7 @@ class Workspace:
             elif line.startswith((b"@@", b"GIT binary patch")):
                 header = False
             if header and line.startswith((b"diff --git ", b"--- ", b"+++ ")):
-                line = re.sub(rb'([ "])([ab]/)(?:baseline|draft)/', rb'\1\2', line,
+                line = re.sub(rb'([ "])([ab]/)(?:baseline|published|draft)/', rb'\1\2', line,
                               count=2 if line.startswith(b"diff --git ") else 1)
             output.append(line)
         return b"".join(output)

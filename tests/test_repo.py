@@ -74,3 +74,46 @@ def test_write_after_test_invalidates_apply(sample_repo):
     with patch("repo_cli.get_llm", return_value=Model(actions)):
         assert main.main(["repo", "--project", str(sample_repo), "--executor", "local", "--apply", "fix"]) == 1
     assert not (sample_repo / "new.py").exists()
+
+from langchain_core.messages import HumanMessage
+
+from sessions import Session, list_sessions
+from terminal import terminal
+
+
+def test_session_resume_rewind_and_publish(sample_repo, tmp_path):
+    store = tmp_path / "sessions"
+    with Session.open(store, project=sample_repo) as session:
+        session_id = session.id
+        with session.workspace() as workspace:
+            workspace.write("first.py", "= 4", old="= 1")
+            outcome = {"messages": [HumanMessage(content="Raise first")], "verified": True, "reply": "first"}
+            session.save_turn("raise first", outcome, workspace.patch())
+        assert session.publish()
+    assert (sample_repo / "first.py").read_bytes() == b"NUMBER = 4\n"
+    assert list_sessions(store) == [(session_id, str(sample_repo))]
+    with Session.open(store, session_id=session_id) as session:
+        assert session.messages[0].content == "Raise first"
+        with session.workspace() as workspace:
+            assert workspace.read("first.py") == "NUMBER = 4\n"
+            workspace.write("second.py", "= 5", old="= 2")
+            outcome = {"messages": [*session.messages, HumanMessage(content="Raise second")],
+                       "verified": True, "reply": "second"}
+            session.save_turn("raise second", outcome, workspace.patch())
+        assert session.publish()
+        assert session.rewind(1) is None
+        assert len(session.turns) == 1
+        with session.workspace() as workspace:
+            assert workspace.read("second.py") == "NUMBER = 2\n"
+    assert (sample_repo / "second.py").read_bytes() == b"NUMBER = 5\n"
+
+
+def test_terminal_slash_commands(sample_repo, tmp_path, capsys):
+    store = tmp_path / "sessions"
+    commands = iter(("/sessions", "/diff", "/compact", "/rewind 0", "/quit"))
+    with Session.open(store, project=sample_repo) as session:
+        assert terminal(session, store, None, None, "", read=lambda prompt: next(commands)) == 0
+        output = capsys.readouterr().out
+        assert session.id in output
+    assert "draft has no edits" in output
+    assert "Draft restored to turn 0" in output

@@ -1,0 +1,9 @@
+ARG RUNNER_IMAGE=wizcoder-runner:latest
+FROM ${RUNNER_IMAGE}
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends chromium chromium-driver \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir selenium==4.51.0
+USER runner

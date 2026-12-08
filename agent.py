@@ -104,11 +104,16 @@ def get_llm():
             raise ImportError("langchain-ollama is not installed. Run: pip install langchain-ollama")
         model_name = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:14b")
         base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+        timeout = float(os.getenv("OLLAMA_REQUEST_TIMEOUT", "120"))
+        output_limit = int(os.getenv("OLLAMA_NUM_PREDICT", "8192"))
+        if not 0 < timeout <= 3600 or not 1 <= output_limit <= 32768:
+            raise ValueError("Ollama timeout must be between 0 and 3600 seconds and output limit between 1 and 32768.")
         return ChatOllama(
             model=model_name,
             base_url=base_url,
             temperature=0.1,
-            num_predict=8192,
+            num_predict=output_limit,
+            client_kwargs={"timeout": timeout},
         )
     else:
         raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Supported: 'groq', 'gemini', 'ollama'.")
@@ -197,6 +202,8 @@ def generate_or_fix_code(state: GraphState) -> dict:
             "Please fix the implementation so it passes the acceptance tests."
         )
 
+    if state.get("artifact_paths"):
+        user_prompt += "\nRequired output files created during the test run: " + ", ".join(state["artifact_paths"])
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=user_prompt),
@@ -289,7 +296,10 @@ def execute_code(state: GraphState) -> dict:
         image=state.get("runner_image", "wizcoder-runner:latest"),
     )
     print(f"[EXECUTING] Running pytest ({executor_type})...", flush=True)
-    outcome = executor.execute(state["code"], state["test_code"], state.get("requirements", ""))
+    outcome = executor.execute(
+        state["code"], state["test_code"], state.get("requirements", ""),
+        artifact_paths=state.get("artifact_paths", ()),
+    )
     print(f"[{outcome['status'].upper()}] {outcome['execution_logs']}", flush=True)
     return {**outcome, "iteration": iteration}
 

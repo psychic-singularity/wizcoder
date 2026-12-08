@@ -5,9 +5,12 @@ from repo_agent import RepoAgent
 from sessions import list_sessions
 
 
-def run_turn(session, task, model, executor, requirements, *, allow_shell=False):
+def run_turn(session, task, model, executor, requirements, *, allow_shell=False, test_command=None):
     with session.workspace() as workspace:
-        agent = RepoAgent(model, workspace, executor, requirements=requirements, allow_shell=allow_shell)
+        agent = RepoAgent(
+            model, workspace, executor, requirements=requirements,
+            allow_shell=allow_shell, test_command=test_command,
+        )
         outcome = agent.run(task, session.messages, verified=session.verified)
         session.save_turn(task, outcome, workspace.patch())
     return outcome
@@ -18,7 +21,7 @@ def show_sessions(store):
         print(f"{session_id}  {repo}")
 
 
-def terminal(session, store, model, executor, requirements, *, allow_shell=False, read=input):
+def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, read=input):
     print(f"WizCoder session {session.id} · {session.header['repo']}")
     print("/diff /apply /sessions /rewind [turn] /compact /quit")
     while True:
@@ -50,7 +53,10 @@ def terminal(session, store, model, executor, requirements, *, allow_shell=False
                 case _ if verb.startswith("/"):
                     print("Unknown command. Use /diff /apply /sessions /rewind /compact /quit.")
                 case _:
-                    outcome = run_turn(session, command, model, executor, requirements, allow_shell=allow_shell)
+                    outcome = run_turn(
+                        session, command, model, executor, requirements,
+                        allow_shell=allow_shell, test_command=test_command,
+                    )
                     print(outcome["reply"])
                     if session.patch:
                         print("Draft tests passed." if outcome["verified"] else "Draft requires verification.")

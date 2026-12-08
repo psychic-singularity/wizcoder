@@ -18,3 +18,5 @@ class GraphState(TypedDict):
     acceptance_tests: NotRequired[str]
     status: NotRequired[str]
     counts: NotRequired[dict[str, int]]
+    artifact_paths: NotRequired[tuple[str, ...]]
+    artifacts: NotRequired[dict[str, bytes]]

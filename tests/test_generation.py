@@ -87,3 +87,25 @@ def test_docker_dependency_lives_in_test_container():
     )
     assert outcome["is_passed"], outcome["execution_logs"]
 
+
+
+def test_bundle_exports_artifacts(tmp_path):
+    target = tmp_path / "result.py"
+    destination = tmp_path / "bundle"
+    code = "from pathlib import Path\n\ndef produce():\n    Path('value.txt').write_text('fixture')\n"
+    fixture = Model([(code, "from solution import produce\n\ndef test_produce():\n    produce()\n")])
+    with patch.object(agent, "get_llm", return_value=fixture):
+        assert main.main(["--executor", "local", "--output", str(target), "--bundle", str(destination),
+                          "--artifact", "value.txt", "make value file"]) == 0
+    assert (destination / "artifacts/value.txt").read_bytes() == b"fixture"
+    assert (destination / "status.json").is_file()
+    assert (destination / "test_solution.py").is_file()
+
+
+@pytest.mark.skipif(not os.getenv("WIZCODER_DOCKER_TEST"), reason="runner image required")
+def test_docker_artifact_copy():
+    runner = DockerSandboxExecutor(image=os.environ["WIZCODER_DOCKER_TEST"])
+    checks = "from pathlib import Path\n\ndef test_artifact():\n    Path('value.txt').write_bytes(b'fixture')\n"
+    outcome = runner.execute("# fixture", checks, artifact_paths=["value.txt"])
+    assert outcome["is_passed"], outcome["execution_logs"]
+    assert outcome["artifacts"]["value.txt"] == b"fixture"

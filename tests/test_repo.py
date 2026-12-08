@@ -1,10 +1,15 @@
-from pathlib import Path
+import os
 from unittest.mock import patch
 
 import pytest
+from langchain_core.messages import HumanMessage
 
 import main
-from repo_agent import Action
+from context_budget import compact_history
+from executors import DockerSandboxExecutor
+from repo_agent import Action, RepoAgent
+from sessions import Session, list_sessions
+from terminal import terminal
 from workspace import Workspace, git, safe_path
 
 
@@ -75,11 +80,6 @@ def test_write_after_test_invalidates_apply(sample_repo):
         assert main.main(["repo", "--project", str(sample_repo), "--executor", "local", "--apply", "fix"]) == 1
     assert not (sample_repo / "new.py").exists()
 
-from langchain_core.messages import HumanMessage
-
-from sessions import Session, list_sessions
-from terminal import terminal
-
 
 def test_session_resume_rewind_and_publish(sample_repo, tmp_path):
     store = tmp_path / "sessions"
@@ -118,10 +118,6 @@ def test_terminal_slash_commands(sample_repo, tmp_path, capsys):
     assert "draft has no edits" in output
     assert "Draft restored to turn 0" in output
 
-from context_budget import compact_history
-from executors import DockerSandboxExecutor
-from repo_agent import RepoAgent
-
 
 def test_context_is_bounded():
     messages = [HumanMessage(content="Earlier user goal")]
@@ -154,10 +150,8 @@ def test_worker_cannot_write_or_run_tools(sample_repo, tmp_path):
     assert not (workspace.draft / "unexpected.py").exists()
 
 
-@pytest.mark.skipif(not __import__("os").getenv("WIZCODER_DOCKER_TEST"), reason="runner image required")
+@pytest.mark.skipif(not os.getenv("WIZCODER_DOCKER_TEST"), reason="runner image required")
 def test_shell_runs_in_disposable_copy(sample_repo, tmp_path):
-    import os
-
     directory = tmp_path / "session"
     directory.mkdir()
     workspace = Workspace(sample_repo, directory)
@@ -166,3 +160,23 @@ def test_shell_runs_in_disposable_copy(sample_repo, tmp_path):
     assert outcome["is_passed"], outcome["execution_logs"]
     assert "fixture" in outcome["execution_logs"]
     assert workspace.read("first.py") == "NUMBER = 1\n"
+
+
+def test_windows_line_endings_survive_edit(sample_repo, tmp_path):
+    (sample_repo / "first.py").write_bytes(b"NUMBER = 1\r\nNEXT = 2\r\n")
+    directory = tmp_path / "session"
+    directory.mkdir()
+    workspace = Workspace(sample_repo, directory)
+    workspace.write("first.py", "NUMBER = 4\n", old="NUMBER = 1\n")
+    assert (workspace.draft / "first.py").read_bytes() == b"NUMBER = 4\r\nNEXT = 2\r\n"
+    workspace.apply(workspace.patch())
+    assert (sample_repo / "first.py").read_bytes() == b"NUMBER = 4\r\nNEXT = 2\r\n"
+
+
+@pytest.mark.skipif(not os.getenv("WIZCODER_DOCKER_TEST"), reason="runner image required")
+def test_operator_configured_test_command(sample_repo):
+    command = "grep -q 'NUMBER = 4' first.py && grep -q 'NUMBER = 5' second.py"
+    with patch("repo_cli.get_llm", return_value=Model(model_actions())):
+        assert main.main(["repo", "--project", str(sample_repo), "--runner-image", os.environ["WIZCODER_DOCKER_TEST"],
+                          "--test-command", command, "--apply", "fix"]) == 0
+    assert (sample_repo / "first.py").read_text().strip() == "NUMBER = 4"

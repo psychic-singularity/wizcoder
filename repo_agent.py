@@ -43,11 +43,12 @@ READ_TOOLS = {"list_files", "read_file", "search"}
 
 class RepoAgent:
     def __init__(self, model, workspace, executor, *, requirements="", step_limit=18,
-                 allow_shell=False, worker=False):
+                 allow_shell=False, worker=False, test_command=None):
         self.provider = model
         self.model = model.with_structured_output(Action)
         self.worker = worker
         self.allow_shell = allow_shell
+        self.test_command = test_command
         self.delegations = 0
         self.workspace = workspace
         self.executor = executor
@@ -149,7 +150,10 @@ class RepoAgent:
                 with tempfile.TemporaryDirectory() as folder:
                     staging = Path(folder) / "project"
                     shutil.copytree(self.workspace.draft, staging)
-                    result = self.executor.run_tests(staging, requirements=self.requirements)
+                    if self.test_command:
+                        result = self.executor.run_shell(staging, self.test_command)
+                    else:
+                        result = self.executor.run_tests(staging, requirements=self.requirements)
                 output = f"{result['status']}: {result.get('counts', {})}\n{result['execution_logs']}"
                 return output, result["is_passed"]
         raise ValueError("Unknown repository tool.")

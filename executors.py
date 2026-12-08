@@ -8,6 +8,8 @@ from xml.etree import ElementTree
 
 from packaging.requirements import Requirement
 
+from artifacts import collect_artifacts, docker_artifact, local_artifact, validate_artifact_paths
+
 
 def run_command(args, *, cwd=None, env=None, timeout=60):
     # Keep the tail of output for diagnostics without buffering the full log in RAM.
@@ -54,12 +56,14 @@ def requirements_list(requirements):
 
 
 class BaseExecutor:
-    def execute(self, code, test_code, requirements=""):
+    def execute(self, code, test_code, requirements="", *, artifact_paths=()):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder) / "project"
+            root.mkdir(mode=0o755)
+            root.chmod(0o755)
             (root / "solution.py").write_text(code, encoding="utf-8")
             (root / "test_solution.py").write_text(test_code, encoding="utf-8")
-            return self.run_tests(root, ("test_solution.py",), requirements)
+            return self.run_tests(root, ("test_solution.py",), requirements, artifact_paths=artifact_paths)
 
 
 class LocalSubprocessExecutor(BaseExecutor):
@@ -68,8 +72,9 @@ class LocalSubprocessExecutor(BaseExecutor):
     def __init__(self, timeout=20):
         self.timeout = timeout
 
-    def run_tests(self, root, paths=(), requirements=""):
+    def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
         del requirements  # Host dependencies are managed by the operator.
+        names = validate_artifact_paths(artifact_paths)
         with tempfile.TemporaryDirectory() as folder:
             report = Path(folder) / "report.xml"
             env = {key: val for key, val in os.environ.items() if key.upper() in {
@@ -81,7 +86,8 @@ class LocalSubprocessExecutor(BaseExecutor):
                     [sys.executable, "-m", "pytest", f"--junitxml={report}", "--", *paths],
                     cwd=root, env=env, timeout=self.timeout,
                 )
-                return test_result(code, logs, report)
+                return collect_artifacts(test_result(code, logs, report), names,
+                                         lambda name: local_artifact(root, name))
             except subprocess.TimeoutExpired:
                 return result("timeout", f"Host tests timed out after {self.timeout} seconds.")
             except OSError as exc:
@@ -94,9 +100,10 @@ class DockerSandboxExecutor(BaseExecutor):
         self.timeout = timeout
         self.allow_network = allow_network
 
-    def run_tests(self, root, paths=(), requirements=""):
+    def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
         try:
             packages = requirements_list(requirements)
+            names = validate_artifact_paths(artifact_paths)
         except ValueError as exc:
             return result("dependency_error", str(exc))
         if packages and not self.allow_network:
@@ -116,7 +123,7 @@ class DockerSandboxExecutor(BaseExecutor):
             f"    '--junitxml={report_path}', '--', *sys.argv[2 + count:]])\n"
         )
         return self.run_container(root, ["python", "-c", script, str(len(packages)), *packages, *paths],
-                                  report_path=report_path, allow_network=self.allow_network)
+                                  report_path=report_path, allow_network=self.allow_network, artifact_paths=names)
 
     def run_shell(self, root, command):
         script = (
@@ -127,14 +134,14 @@ class DockerSandboxExecutor(BaseExecutor):
         )
         return self.run_container(root, ["python", "-c", script, command])
 
-    def run_container(self, root, command, *, report_path=None, allow_network=False):
+    def run_container(self, root, command, *, report_path=None, allow_network=False, artifact_paths=()):
         name = f"wizcoder-{uuid.uuid4().hex}"
         mount = f"type=bind,source={Path(root).resolve()},target=/input,readonly"
         network = "bridge" if allow_network else "none"
         try:
             code, logs = run_command([
                 "docker", "create", "--name", name, "--pull", "never", "--network", network,
-                "--memory", "512m", "--cpus", "1", "--pids-limit", "96", "--init",
+                "--memory", "768m", "--cpus", "1", "--pids-limit", "256", "--init",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
                 "--mount", mount, "--user", "10001:10001", self.image, *command,
@@ -156,9 +163,14 @@ class DockerSandboxExecutor(BaseExecutor):
                 copied, copy_logs = run_command(["docker", "cp", f"{name}:{report_path}", str(report)], timeout=10)
                 if copied:
                     return result("runner_error", logs or copy_logs)
-                return test_result(code or int(exit_code), logs, report)
+                return collect_artifacts(test_result(code or int(exit_code), logs, report),
+                                         artifact_paths, lambda path: docker_artifact(name, path))
         except subprocess.TimeoutExpired:
-            return result("timeout", f"Docker run timed out after {self.timeout} seconds.")
+            try:
+                _, recent = run_command(["docker", "logs", "--tail", "40", name], timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                recent = ""
+            return result("timeout", f"Docker run timed out after {self.timeout} seconds.\n{recent}".strip())
         except OSError as exc:
             return result("runner_error", str(exc))
         finally:

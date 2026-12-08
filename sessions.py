@@ -55,11 +55,11 @@ class Session:
     @classmethod
     @contextmanager
     def open(cls, store, *, project=None, session_id=None):
-        store.mkdir(parents=True, exist_ok=True)
+        store.mkdir(parents=True, exist_ok=True, mode=0o700)
         if session_id is None:
             session_id = uuid4().hex[:12]
             directory = store / session_id
-            directory.mkdir()
+            directory.mkdir(mode=0o700)
             workspace = Workspace(project or Path.cwd(), directory)
             shutil.rmtree(workspace.draft)
             header = {"kind": "session", "repo": str(workspace.repo)}

@@ -1,0 +1,69 @@
+# WizCoder
+
+WizCoder generates and verifies standalone Python solutions or works across files in an existing Git checkout. Both workflows use LangGraph and support Ollama, Groq, and Gemini.
+
+## Setup
+
+Use Python 3.11 or later, Git, and Docker. Install the CLI dependencies in a virtual environment.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+docker build -t wizcoder-runner:latest .
+```
+
+The example config uses local Ollama. Start Ollama and pull the configured model, or set `LLM_PROVIDER=groq` and `GROQ_API_KEY`, or `LLM_PROVIDER=gemini` and `GEMINI_API_KEY`. The corresponding `*_MODEL` setting overrides the model. For Ollama, set OLLAMA_REQUEST_TIMEOUT or OLLAMA_NUM_PREDICT to tune generation on your machine. The provider receives the prompt and any file content or test logs that the agent reads.
+
+## Generate one solution
+
+```powershell
+python main.py 'Write a function that returns the sum of two numbers'
+python main.py --tests acceptance.py --output result.py 'Implement the function in the acceptance tests'
+python main.py --bundle runs/plot --artifact plot.png 'Generate a function that writes plot.png and test it'
+```
+
+Tests import the implementation from `solution`. WizCoder keeps the first valid acceptance tests fixed across retries, or uses your `--tests` file. A passing run publishes `output.py` by default. A failing run exits nonzero. An explicitly requested bundle includes the final source, tests, requirements, logs, status and up to five named files produced by passing tests.
+
+## Work across a repository
+
+```powershell
+python main.py repo --project path/to/project --patch proposed.patch 'Fix the rounding bug across the price and tax modules'
+python main.py repo --project path/to/project --save-session 'Inspect the test suite and fix the first failure'
+python main.py repo --session SESSION_ID --apply 'Run the project tests and finish the fix'
+python main.py tui --project path/to/project
+python main.py tui --session SESSION_ID
+```
+
+Repository mode copies tracked files from your current checkout into a draft, including unstaged edits to those files. It excludes untracked files, `.git`, dotenv files other than `.env.example`, symbolic links, and junctions. WizCoder can search and edit UTF-8 text, add files, delegate bounded read-only inspection, and run project tests. It prints or exports a patch. `--apply` or `/apply` checks the verified patch against the checkout before applying it.
+
+The terminal accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact`, and `/quit`. Rewind restores the draft and conversation at a prior turn. The original checkout changes only when you explicitly apply a verified draft. Sessions and baseline snapshots are saved under `~/.wizcoder/sessions` by default. Automatic context compaction retains recent tool output and a short recap of earlier requests.
+
+## Runner options
+
+- Docker is the default. Tests run as a non-root user against a disposable copy with networking disabled.
+- `--allow-network` enables connectivity for Docker pytest runs and wheel-only package downloads. For offline runs with third-party dependencies, build an image with those dependencies and select it via `--runner-image`. Repo mode accepts a simple list of package specifiers via `--requirements`.
+- `--allow-shell` lets the model run Bash on disposable offline Docker copies. Shell writes disappear with the copy. `--test-command` sets an operator-chosen offline verification command for repos that use a test runner other than pytest. Use a custom runner image that contains the required tools and dependencies.
+- `--executor local` runs trusted Python code with host permissions and the dependencies from your active environment.
+
+### Browser runner
+
+```powershell
+docker build -f Dockerfile.browser -t wizcoder-browser:latest .
+python main.py --runner-image wizcoder-browser:latest --allow-network 'Write and test a Selenium script for my public demo page'
+```
+
+The browser image includes Chromium, a matching ChromeDriver, and Selenium. The browser smoke test uses a local data page with network access disabled.
+
+## Checks
+
+```powershell
+python -m pytest -q
+$env:WIZCODER_DOCKER_TEST = 'wizcoder-runner:latest'
+$env:WIZCODER_DOCKER_NETWORK_TEST = '1'
+$env:WIZCODER_BROWSER_TEST = 'wizcoder-browser:latest'
+python -m pytest -q
+```
+
+See [ROADMAP.md](ROADMAP.md) for the implementation phases.

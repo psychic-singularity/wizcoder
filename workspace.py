@@ -3,6 +3,7 @@
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -19,7 +20,7 @@ def git(args, cwd, *, allowed=(0,), input_data=None):
     return completed.stdout
 
 
-def safe_path(root, relative):
+def relative_path(relative):
     path = PurePosixPath(relative)
     windows = PureWindowsPath(relative)
     if (
@@ -30,10 +31,21 @@ def safe_path(root, relative):
         or any(part.casefold().startswith(".env") and part.casefold() != ".env.example" for part in path.parts)
     ):
         raise ValueError("Enter a safe relative workspace path.")
+    return path
+
+
+def safe_path(root, relative):
+    path = relative_path(relative)
     current = root
     for part in path.parts:
         current = current / part
-        if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+        try:
+            metadata = current.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(metadata.st_mode) or (
+            getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
             raise ValueError("Workspace tools exclude symbolic links and junctions.")
     return current
 
@@ -41,6 +53,7 @@ def safe_path(root, relative):
 def snapshot(repo, target):
     paths = git(["ls-files", "--cached", "-z"], repo).decode("utf-8").split("\0")
     target.mkdir()
+    target.chmod(0o755)
     for relative in sorted(set(filter(None, paths))):
         try:
             source = safe_path(repo, relative)
@@ -49,6 +62,10 @@ def snapshot(repo, target):
         if source.is_file():
             dest = target / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
+            for parent in dest.parents:
+                if parent == target:
+                    break
+                parent.chmod(0o755)
             shutil.copyfile(source, dest)
             dest.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
 
@@ -74,7 +91,7 @@ class Workspace:
         text = path.read_bytes().decode("utf-8")
         if "\0" in text:
             raise ValueError("Workspace editing supports UTF-8 text.")
-        return text
+        return text.replace("\r\n", "\n")
 
     def write(self, relative, text, *, old=None):
         path = safe_path(self.draft, relative)
@@ -82,14 +99,24 @@ class Workspace:
             raise ValueError("Use replace_text to edit an existing file.")
         if old is not None:
             source = self.read(relative)
+            old = old.replace("\r\n", "\n")
+            text = text.replace("\r\n", "\n")
             if not old or source.count(old) != 1:
                 raise ValueError("The old text must match exactly once.")
             text = source.replace(old, text, 1)
+            original = path.read_bytes()
+            if b"\r\n" in original and b"\n" not in original.replace(b"\r\n", b""):
+                text = text.replace("\n", "\r\n")
         encoded = text.encode("utf-8")
         if len(encoded) > 128_000 or "\0" in text:
             raise ValueError("Edit exceeds the workspace text limit.")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(encoded)
+        path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
+        for parent in path.parents:
+            if parent == self.draft:
+                break
+            parent.chmod(0o755)
 
     def patch(self, base="baseline"):
         diff = git(

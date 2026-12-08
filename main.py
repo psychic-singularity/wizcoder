@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from agent import build_graph, iteration_limit
+from artifacts import export_bundle, validate_artifact_paths
 from executors import executor_for
 
 
@@ -36,13 +37,20 @@ def generate(args):
     acceptance_tests = args.tests.read_text(encoding="utf-8") if args.tests else ""
     if args.tests and not acceptance_tests.strip():
         raise ValueError("The acceptance test file is empty.")
+    if args.artifact and not args.bundle:
+        raise ValueError("--artifact requires --bundle.")
+    if args.bundle and args.bundle.exists():
+        raise ValueError(f"Bundle destination already exists: {args.bundle}")
+    artifacts = validate_artifact_paths(args.artifact)
     limit = iteration_limit()
     result = build_graph().invoke({
         "task": task, "code": "", "test_code": "", "requirements": "",
         "execution_logs": "", "is_passed": False, "iteration": 0, "needs_network": False,
         "max_iterations": limit, "executor_mode": args.executor, "allow_network": args.allow_network,
-        "runner_image": args.runner_image, "acceptance_tests": acceptance_tests,
+        "runner_image": args.runner_image, "acceptance_tests": acceptance_tests, "artifact_paths": artifacts,
     }, config={"recursion_limit": 2 * limit + 2})
+    if args.bundle:
+        export_bundle(args.bundle, result)
     if not result["is_passed"]:
         print(f"Verification failed after {result['iteration']} attempt(s).", file=sys.stderr)
         return 1
@@ -83,6 +91,8 @@ def main(argv=None):
             parser.add_argument("--save-session", action="store_true", help="Save the run as a new session.")
     else:
         parser.add_argument("--output", type=Path, default=Path("output.py"))
+        parser.add_argument("--bundle", type=Path, help="Save code, tests, logs and requested files in a new directory.")
+        parser.add_argument("--artifact", action="append", default=[], help="Expected artifact path, relative to the test workspace.")
         parser.add_argument("--tests", type=Path, help="Existing acceptance tests that must pass.")
     if mode != "tui":
         parser.add_argument("task", nargs="*")

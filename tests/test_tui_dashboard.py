@@ -5,7 +5,7 @@ from argparse import Namespace
 
 from textual.widgets import Button, Checkbox, ContentSwitcher, Input, RichLog, Select, TextArea
 
-from tui_dashboard import WizCoderApp
+from tui_dashboard import ApplyDialog, WizCoderApp
 
 
 def options(tmp_path, **overrides):
@@ -66,6 +66,13 @@ def test_keyboard_navigation_and_generation(tmp_path, monkeypatch):
     assert env["OPENROUTER_MODEL"] == "openrouter/free"
 
 
+async def wait_until(predicate):
+    # A Textual message handler may still be mounting the modal after Pilot.pause.
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
 def test_session_selection_and_apply_confirmation(tmp_path, monkeypatch):
     sessions_dir = tmp_path / "sessions"
     folder = sessions_dir / "abcdef123456"
@@ -84,15 +91,20 @@ def test_session_selection_and_apply_confirmation(tmp_path, monkeypatch):
             assert app.mode == "repo"
             assert app.session_id == folder.name
             assert app.query_one("#project", Input).value == str(checkout)
+            def cancel_is_focused():
+                return isinstance(app.screen, ApplyDialog) and getattr(app.screen.focused, "id", None) == "cancel"
+
             app.query_one("#apply", Button).press()
-            await pilot.pause()
-            assert app.screen.focused.id == "cancel"
+            await wait_until(cancel_is_focused)
             await pilot.press("enter")
+            await wait_until(lambda: not isinstance(app.screen, ApplyDialog))
             assert requested == []
             app.query_one("#apply", Button).press()
-            await pilot.pause()
-            await pilot.click("#confirm-apply")
-            await pilot.pause()
+            await wait_until(cancel_is_focused)
+            await pilot.press("tab")
+            await wait_until(lambda: getattr(app.screen.focused, "id", None) == "confirm-apply")
+            await pilot.press("enter")
+            await wait_until(lambda: bool(requested))
 
     asyncio.run(exercise())
     assert requested == [(checkout, folder.name)]

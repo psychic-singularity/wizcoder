@@ -24,7 +24,7 @@ python main.py --tests acceptance.py --output result.py 'Implement the function 
 python main.py --bundle runs/plot --artifact plot.png 'Generate a function that writes plot.png and test it'
 ```
 
-Tests import the implementation from `solution`. WizCoder keeps the first valid acceptance tests fixed across retries, or uses your `--tests` file. A passing run publishes `output.py` by default. A failing run exits nonzero. An explicitly requested bundle includes the final source, tests, requirements, logs, status and up to five named files produced by passing tests.
+Tests import the implementation from `solution`. WizCoder keeps the first valid acceptance tests fixed across retries, or uses your `--tests` file. Use `--allow-dependency-downloads` on the first run if the task needs third-party Python wheels. A passing run publishes `output.py` by default. A failing run exits nonzero. An explicitly requested bundle includes the final source, tests, requirements, logs, status and up to five named files produced by passing tests.
 
 ## Work across a repository
 
@@ -43,15 +43,30 @@ The terminal accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact
 ## Runner options
 
 - Docker is the default. Tests run as a non-root user against a disposable copy with networking disabled.
-- `--allow-network` enables connectivity for Docker pytest runs and wheel-only package downloads. For offline runs with third-party dependencies, build an image with those dependencies and select it via `--runner-image`. Repo mode accepts a simple list of package specifiers via `--requirements`.
+- Use `--allow-dependency-downloads` to let Docker download dependencies during setup. Use `--allow-network` only when the pytest run itself needs network access. Custom verification commands and the shell tool run offline.
 - `--allow-shell` lets the model run Bash on disposable offline Docker copies. Shell writes disappear with the copy. `--test-command` sets an operator-chosen offline verification command for repos that use a test runner other than pytest. Use a custom runner image that contains the required tools and dependencies.
 - `--executor local` runs trusted Python code with host permissions and the dependencies from your active environment.
+
+### Locked project dependencies
+
+Select a lockfile from the tracked draft. The first use of a given lockfile and base image needs explicit permission to download packages. WizCoder builds a separate image from the manifests alone and reuses it for later attempts. The checkout, its secrets, and its untracked files stay outside the dependency build context. Test containers start offline unless Docker pytest networking is explicitly enabled.
+
+```powershell
+python main.py repo --project path/to/python-project --lockfile requirements.lock --allow-dependency-downloads 'Fix the failing test'
+docker build -f Dockerfile.node -t wizcoder-node:latest .
+python main.py repo --project path/to/node-project --lockfile package-lock.json --allow-dependency-downloads 'Fix the failing test'
+```
+
+- **Python.** Supply a pip-style lockfile with exact versions, SHA-256 hashes, and all transitive dependencies. The runner accepts wheels. Pip-tools continuation lines and comments are supported. For a simple list of package names and version specifiers, use `--requirements`. Use a custom image for source builds or project-specific system libraries.
+- **Node.** Supply a tracked `package.json` and v2 or v3 `package-lock.json` in the same directory. The runner uses public npm registry packages with integrity hashes and disables install scripts. It runs `npm test` in that directory by default. Use `--test-command` to override it. Use a custom image for private packages, workspaces, or packages that require install scripts.
+
+After the first setup, omit `--allow-dependency-downloads` to use the cached image without downloads. A changed manifest or base image needs a new preparation step. Use `docker image ls wizcoder-deps` to list the cached images. On resume, pass the same lockfile and runner options. Changing the runner settings invalidates verification for the saved draft.
 
 ### Browser runner
 
 ```powershell
 docker build -f Dockerfile.browser -t wizcoder-browser:latest .
-python main.py --runner-image wizcoder-browser:latest --allow-network 'Write and test a Selenium script for my public demo page'
+python main.py --runner-image wizcoder-browser:latest --allow-dependency-downloads --allow-network 'Write and test a Selenium script for my public demo page'
 ```
 
 The browser image includes Chromium, a matching ChromeDriver, and Selenium. The browser smoke test uses a local data page with network access disabled.
@@ -63,6 +78,7 @@ python -m pytest -q
 $env:WIZCODER_DOCKER_TEST = 'wizcoder-runner:latest'
 $env:WIZCODER_DOCKER_NETWORK_TEST = '1'
 $env:WIZCODER_BROWSER_TEST = 'wizcoder-browser:latest'
+$env:WIZCODER_NODE_TEST = 'wizcoder-node:latest'
 python -m pytest -q
 ```
 

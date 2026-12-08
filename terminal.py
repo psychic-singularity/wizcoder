@@ -5,14 +5,14 @@ from repo_agent import RepoAgent
 from sessions import list_sessions
 
 
-def run_turn(session, task, model, executor, requirements, *, allow_shell=False, test_command=None, context=None):
+def run_turn(session, task, model, executor, requirements, *, allow_shell=False, test_command=None, context=None, verification_key=None):
     with session.workspace() as workspace:
         agent = RepoAgent(
             model, workspace, executor, requirements=requirements,
             allow_shell=allow_shell, test_command=test_command, context=context,
         )
-        outcome = agent.run(task, session.messages, verified=session.verified)
-        session.save_turn(task, outcome, workspace.patch())
+        outcome = agent.run(task, session.messages, verified=session.verified_for(verification_key))
+        session.save_turn(task, outcome, workspace.patch(), verification_key=verification_key)
     return outcome
 
 
@@ -21,7 +21,7 @@ def show_sessions(store):
         print(f"{session_id}  {repo}")
 
 
-def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, context=None, read=input):
+def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, context=None, verification_key=None, read=input):
     context = context or ContextBudget.for_model(model)
     print(f"WizCoder session {session.id} · {session.header['repo']}")
     print("/diff /apply /sessions /rewind [turn] /compact /quit")
@@ -43,7 +43,8 @@ def terminal(session, store, model, executor, requirements, *, allow_shell=False
                 case "/diff":
                     print(session.patch.decode("utf-8", errors="replace") or "The draft has no edits.")
                 case "/apply":
-                    print("Applied verified changes." if session.publish() else "No new changes to apply.")
+                    applied = session.publish(verification_key=verification_key)
+                    print("Applied verified changes." if applied else "No new changes to apply.")
                 case "/rewind":
                     turn = int(arg) if arg else max(0, len(session.turns) - 1)
                     session.rewind(turn)
@@ -57,6 +58,7 @@ def terminal(session, store, model, executor, requirements, *, allow_shell=False
                     outcome = run_turn(
                         session, command, model, executor, requirements,
                         allow_shell=allow_shell, test_command=test_command, context=context,
+                        verification_key=verification_key,
                     )
                     print(outcome["reply"])
                     if session.patch:

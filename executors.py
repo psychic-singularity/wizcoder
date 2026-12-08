@@ -3,12 +3,20 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 from packaging.requirements import Requirement
 
 from artifacts import collect_artifacts, docker_artifact, local_artifact, validate_artifact_paths
+from dependencies import dependency_inputs, prepare_image
+
+PROJECT_BOOTSTRAP = (
+    "import os, shutil, sys\n"
+    "shutil.copytree('/input', '/home/runner/project')\n"
+    "os.chdir('/home/runner/project')\n"
+)
+
 
 
 def run_command(args, *, cwd=None, env=None, timeout=60):
@@ -47,7 +55,8 @@ def test_result(code, logs, report):
 def requirements_list(requirements):
     packages = []
     for line in requirements.splitlines():
-        if line.strip():
+        line = line.partition("#")[0].strip()
+        if line:
             requirement = Requirement(line)
             if requirement.url:
                 raise ValueError("Dependencies must use package names and version specifiers.")
@@ -95,46 +104,58 @@ class LocalSubprocessExecutor(BaseExecutor):
 
 
 class DockerSandboxExecutor(BaseExecutor):
-    def __init__(self, image="wizcoder-runner:latest", timeout=60, allow_network=False):
+    def __init__(self, image="wizcoder-runner:latest", timeout=60, allow_network=False,
+                 allow_dependency_downloads=False, lockfile=None):
         self.image = image
         self.timeout = timeout
         self.allow_network = allow_network
+        self.allow_dependency_downloads = allow_dependency_downloads
+        self.lockfile = lockfile
+
+    @property
+    def npm_project(self):
+        return self.lockfile and PurePosixPath(self.lockfile).name == "package-lock.json"
+
+    def prepare(self, root, requirements=""):
+        inputs = dependency_inputs(root, self.lockfile, requirements_list(requirements))
+        return prepare_image(run_command, self.image, inputs, allow_downloads=self.allow_dependency_downloads)
 
     def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
         try:
-            packages = requirements_list(requirements)
             names = validate_artifact_paths(artifact_paths)
-        except ValueError as exc:
+            image = self.prepare(root, requirements)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return result("dependency_error", str(exc))
-        if packages and not self.allow_network:
-            return result("dependency_error", "Dependency downloads require --allow-network or a prebuilt image.")
         report_path = "/home/runner/pytest-report.xml"
-        script = (
-            "import os, shutil, subprocess, sys\n"
-            "count = int(sys.argv[1])\n"
-            "if count:\n"
-            "    status = subprocess.call([sys.executable, '-m', 'pip', '--isolated', 'install', "
-            "'--only-binary=:all:', '--user', '--', *sys.argv[2:2 + count]])\n"
-            "    if status:\n"
-            "        sys.exit(93)\n"
-            "shutil.copytree('/input', '/home/runner/project')\n"
-            "os.chdir('/home/runner/project')\n"
+        script = PROJECT_BOOTSTRAP + (
             "os.execv(sys.executable, [sys.executable, '-m', 'pytest', "
-            f"    '--junitxml={report_path}', '--', *sys.argv[2 + count:]])\n"
+            f"'--junitxml={report_path}', '--', *sys.argv[1:]])\n"
         )
-        return self.run_container(root, ["python", "-c", script, str(len(packages)), *packages, *paths],
-                                  report_path=report_path, allow_network=self.allow_network, artifact_paths=names)
+        return self.run_container(
+            root, ["python", "-c", script, *paths], report_path=report_path,
+            allow_network=self.allow_network, artifact_paths=names, image=image,
+        )
 
-    def run_shell(self, root, command):
-        script = (
-            "import os, shutil, sys\n"
-            "shutil.copytree('/input', '/home/runner/project')\n"
-            "os.chdir('/home/runner/project')\n"
+    def run_test_command(self, root, command):
+        try:
+            image = self.prepare(root)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            return result("dependency_error", str(exc))
+        directory = PurePosixPath(self.lockfile).parent.as_posix() if self.npm_project else "."
+        return self.run_shell(root, command, image=image, directory=directory, npm=bool(self.npm_project))
+
+    def run_shell(self, root, command, *, image=None, directory=".", npm=False):
+        script = PROJECT_BOOTSTRAP + (
+            "os.chdir(sys.argv[2])\n"
+            "if sys.argv[3] == 'npm' and os.path.isdir('/opt/wizcoder-node/node_modules'):\n"
+            "    os.symlink('/opt/wizcoder-node/node_modules', 'node_modules')\n"
             "os.execv('/bin/bash', ['/bin/bash', '--noprofile', '--norc', '-c', sys.argv[1]])\n"
         )
-        return self.run_container(root, ["python", "-c", script, command])
+        return self.run_container(
+            root, ["python", "-c", script, command, directory, "npm" if npm else ""], image=image,
+        )
 
-    def run_container(self, root, command, *, report_path=None, allow_network=False, artifact_paths=()):
+    def run_container(self, root, command, *, report_path=None, allow_network=False, artifact_paths=(), image=None):
         name = f"wizcoder-{uuid.uuid4().hex}"
         mount = f"type=bind,source={Path(root).resolve()},target=/input,readonly"
         network = "bridge" if allow_network else "none"
@@ -144,7 +165,7 @@ class DockerSandboxExecutor(BaseExecutor):
                 "--memory", "768m", "--cpus", "1", "--pids-limit", "256", "--init",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
-                "--mount", mount, "--user", "10001:10001", self.image, *command,
+                "--mount", mount, "--user", "10001:10001", image or self.image, *command,
             ], timeout=15)
             if code:
                 return result("runner_error", logs)
@@ -156,8 +177,6 @@ class DockerSandboxExecutor(BaseExecutor):
                 return result("runner_error", logs or exit_code)
             if not report_path:
                 return result("passed" if code == int(exit_code) == 0 else "command_failure", logs)
-            if int(exit_code) == 93:
-                return result("dependency_error", logs)
             with tempfile.TemporaryDirectory() as folder:
                 report = Path(folder) / "report.xml"
                 copied, copy_logs = run_command(["docker", "cp", f"{name}:{report_path}", str(report)], timeout=10)
@@ -180,9 +199,13 @@ class DockerSandboxExecutor(BaseExecutor):
                 pass
 
 
-def executor_for(mode, *, allow_network=False, image="wizcoder-runner:latest"):
+def executor_for(mode, *, allow_network=False, image="wizcoder-runner:latest",
+                 allow_dependency_downloads=False, lockfile=None):
     if mode == "docker":
-        return DockerSandboxExecutor(image=image, allow_network=allow_network)
+        return DockerSandboxExecutor(
+            image=image, allow_network=allow_network, allow_dependency_downloads=allow_dependency_downloads,
+            lockfile=lockfile,
+        )
     if mode == "local":
         return LocalSubprocessExecutor()
     raise ValueError(f"Unknown executor {mode!r}. Choose docker or local.")

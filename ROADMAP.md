@@ -11,3 +11,10 @@ WizCoder supports two workflows. Generation takes a task and produces a Python s
 | 5. Packaging and delivery | Run artifacts, optional browser image, setup docs and CI | CI tests the CLI and Docker runner with fixed fixtures. The browser smoke uses a local page |
 
 Each phase should be independently reviewable and committed after its checks pass. Model output and repository contents are untrusted inputs. The operator controls execution, network access, and publishing changes to the original checkout.
+
+## CLI follow-up
+
+- **Model-aware compaction.** Repository sessions budget estimated tokens against the active model window, including space for the next response. The explicit window override is available for both repo and tui.
+- **Reproducible offline verification.** Hashed Python locks and npm package locks prepare cached Docker images in a separate build. Only dependency manifests are sent to the builder. Tests use the cached image offline by default, and saved test status is tied to the selected runner settings.
+
+See the README for supported lockfile formats, network flags, and smoke checks.

@@ -183,3 +183,13 @@ def test_operator_configured_test_command(sample_repo):
         assert main.main(["repo", "--project", str(sample_repo), "--runner-image", os.environ["WIZCODER_DOCKER_TEST"],
                           "--test-command", command, "--apply", "fix"]) == 0
     assert (sample_repo / "first.py").read_text().strip() == "NUMBER = 4"
+
+
+def test_session_verification_requires_matching_runner_settings(sample_repo, tmp_path):
+    with Session.open(tmp_path / "sessions", project=sample_repo) as session:
+        outcome = {"messages": [], "reply": "verified", "verified": True}
+        session.save_turn("test", outcome, b"", verification_key="runner-a")
+        assert session.verified_for("runner-a")
+        assert not session.verified_for("runner-b")
+        with pytest.raises(ValueError, match="current runner settings"):
+            session.publish(verification_key="runner-b")

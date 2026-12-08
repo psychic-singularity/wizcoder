@@ -12,6 +12,7 @@ class GraphState(TypedDict):
     needs_network: bool
     executor_mode: NotRequired[str]
     allow_network: NotRequired[bool]
+    allow_dependency_downloads: NotRequired[bool]
     runner_image: NotRequired[str]
     max_iterations: NotRequired[int]
     validation_error: NotRequired[str]

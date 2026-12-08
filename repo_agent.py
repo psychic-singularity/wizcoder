@@ -153,7 +153,7 @@ class RepoAgent:
                     staging = Path(folder) / "project"
                     shutil.copytree(self.workspace.draft, staging)
                     if self.test_command:
-                        result = self.executor.run_shell(staging, self.test_command)
+                        result = self.executor.run_test_command(staging, self.test_command)
                     else:
                         result = self.executor.run_tests(staging, requirements=self.requirements)
                 output = f"{result['status']}: {result.get('counts', {})}\n{result['execution_logs']}"

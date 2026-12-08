@@ -79,7 +79,7 @@ def test_docker_runner():
 
 @pytest.mark.skipif(not os.getenv("WIZCODER_DOCKER_NETWORK_TEST"), reason="requires package downloads")
 def test_docker_dependency_lives_in_test_container():
-    runner = DockerSandboxExecutor(image=os.environ["WIZCODER_DOCKER_TEST"], allow_network=True)
+    runner = DockerSandboxExecutor(image=os.environ["WIZCODER_DOCKER_TEST"], allow_dependency_downloads=True)
     outcome = runner.execute(
         "from six import integer_types\n",
         "from solution import integer_types\n\ndef test_six():\n    assert isinstance(1, integer_types)\n",

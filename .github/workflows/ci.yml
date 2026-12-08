@@ -18,10 +18,12 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements.txt
       - run: docker build -t wizcoder-runner:latest .
+      - run: docker build -f Dockerfile.node -t wizcoder-node:latest .
       - run: python -m pytest -q
         env:
           WIZCODER_DOCKER_TEST: wizcoder-runner:latest
           WIZCODER_DOCKER_NETWORK_TEST: '1'
+          WIZCODER_NODE_TEST: wizcoder-node:latest
 
   browser:
     runs-on: ubuntu-latest

@@ -120,6 +120,11 @@ class Session:
     def verified(self):
         return self.latest.get("verified", False)
 
+    def verified_for(self, verification_key):
+        return self.verified and (
+            verification_key is None or self.latest.get("verification_key") == verification_key
+        )
+
     def rewind(self, turn):
         if not 0 <= turn <= len(self.turns):
             raise ValueError(f"Choose a turn between 0 and {len(self.turns)}.")
@@ -139,16 +144,17 @@ class Session:
                 git(["apply", "-"], workspace.draft, input_data=self.patch)
             yield workspace
 
-    def save_turn(self, task, outcome, patch):
+    def save_turn(self, task, outcome, patch, *, verification_key=None):
         self.record({
             "kind": "turn", "task": task, "reply": outcome["reply"],
             "messages": messages_to_dict(outcome["messages"]),
             "patch": base64.b64encode(patch).decode("ascii"), "verified": outcome["verified"],
+            "verification_key": verification_key,
         })
 
-    def publish(self):
-        if not self.verified:
-            raise ValueError("Run and pass project tests before applying a draft.")
+    def publish(self, *, verification_key=None):
+        if not self.verified_for(verification_key):
+            raise ValueError("Run and pass project tests with the current runner settings before applying a draft.")
         patch = self.patch
         if self.published == patch:
             return False

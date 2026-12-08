@@ -47,7 +47,8 @@ def generate(args):
         "task": task, "code": "", "test_code": "", "requirements": "",
         "execution_logs": "", "is_passed": False, "iteration": 0, "needs_network": False,
         "max_iterations": limit, "executor_mode": args.executor, "allow_network": args.allow_network,
-        "runner_image": args.runner_image, "acceptance_tests": acceptance_tests, "artifact_paths": artifacts,
+        "allow_dependency_downloads": args.allow_dependency_downloads,
+        "runner_image": args.runner_image or "wizcoder-runner:latest", "acceptance_tests": acceptance_tests, "artifact_paths": artifacts,
     }, config={"recursion_limit": 2 * limit + 2})
     if args.bundle:
         export_bundle(args.bundle, result)
@@ -64,8 +65,10 @@ def add_runner_options(parser):
                         default=os.getenv("WIZCODER_EXECUTOR", "docker"),
                         help="Only select local for code you trust. Host network access is unrestricted.")
     parser.add_argument("--allow-network", action="store_true",
-                        help="Enable network access and dependency downloads in Docker.")
-    parser.add_argument("--runner-image", default="wizcoder-runner:latest")
+                        help="Enable network access for Docker pytest.")
+    parser.add_argument("--allow-dependency-downloads", action="store_true",
+                        help="Allow Docker to prepare dependencies from the package registry.")
+    parser.add_argument("--runner-image")
 
 
 def main(argv=None):

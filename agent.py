@@ -105,8 +105,11 @@ def get_llm(*, repo_mode=False, context_window=None):
         model_name = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:14b")
         base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
         timeout = float(os.getenv("OLLAMA_REQUEST_TIMEOUT", "120"))
-        window = context_window or int(os.getenv("OLLAMA_NUM_CTX", "8192"))
-        if window < 2048:
+        window = context_window
+        if window is None:
+            size = os.getenv("OLLAMA_NUM_CTX")
+            window = int(size) if size else 8192 if repo_mode else None
+        if window is not None and window < 2048:
             raise ValueError("Ollama context window must be at least 2048 tokens.")
         output_limit = int(os.getenv("OLLAMA_NUM_PREDICT", "2048" if repo_mode else "8192"))
         if repo_mode:
@@ -299,6 +302,7 @@ def execute_code(state: GraphState) -> dict:
     executor_type = state.get("executor_mode") or os.getenv("WIZCODER_EXECUTOR", "docker")
     executor = executor_for(
         executor_type, allow_network=state.get("allow_network", False),
+        allow_dependency_downloads=state.get("allow_dependency_downloads", False),
         image=state.get("runner_image", "wizcoder-runner:latest"),
     )
     print(f"[EXECUTING] Running pytest ({executor_type})...", flush=True)

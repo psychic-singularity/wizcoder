@@ -202,8 +202,9 @@ def generate_or_fix_code(state: GraphState) -> dict:
             "  options.add_argument('--headless')\n"
             "  options.add_argument('--no-sandbox')\n"
             "  options.add_argument('--disable-dev-shm-usage')\n"
-            "  options.add_argument('user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')\n"
             "  driver = webdriver.Chrome(options=options)\n"
+            "In the WizCoder browser image, use /usr/bin/chromium and Selenium Service('/usr/bin/chromedriver') "
+            "when these bundled paths exist. Keep the native setup as a fallback elsewhere. "
             "Always call driver.quit() in a finally block. "
             "Use WebDriverWait for dynamic content. "
             "Do NOT use webdriver_manager or ChromeDriverManager; Selenium manages drivers automatically. "
@@ -218,8 +219,9 @@ def generate_or_fix_code(state: GraphState) -> dict:
             "Analyze the failure logs, identify the root cause, and produce fixed implementation code "
             "while preserving all acceptance assertions.\n\n"
             "If the code uses Selenium, ensure:\n"
+            "- Use bundled /usr/bin/chromium and Service('/usr/bin/chromedriver') when available.\n"
             "- Use native `driver = webdriver.Chrome(options=options)` (do NOT use webdriver_manager)\n"
-            "- Chrome runs with --headless, --no-sandbox, --disable-dev-shm-usage and a realistic user-agent\n"
+            "- Chrome runs with --headless, --no-sandbox, --disable-dev-shm-usage\n"
             "- driver.quit() is always called in a finally block\n"
             "- WebDriverWait is used instead of time.sleep() for dynamic content\n"
             "- needs_network is set to true\n"
@@ -235,6 +237,7 @@ def generate_or_fix_code(state: GraphState) -> dict:
 
     if state.get("artifact_paths"):
         user_prompt += "\nRequired output files created during the test run: " + ", ".join(state["artifact_paths"])
+        user_prompt += ". If the task asks for live data, report retrieval failures and do not substitute sample data in these files."
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=user_prompt),

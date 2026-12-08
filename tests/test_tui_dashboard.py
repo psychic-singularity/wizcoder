@@ -44,11 +44,13 @@ def test_keyboard_navigation_and_generation(tmp_path, monkeypatch):
             assert app.query_one("#pages", ContentSwitcher).current == "settings"
             app.query_one("#provider", Select).value = "openrouter"
             app.query_one("#openrouter-model", Select).value = "openrouter/free"
+            app.query_one("#executor", Select).value = "browser"
             app.query_one("#dependencies", Checkbox).value = True
             assert await pilot.click("#back")
             assert app.query_one("#pages", ContentSwitcher).current == "editor"
             app.query_one("#task", TextArea).load_text("Add two numbers")
             app.query_one("#output", Input).value = "answer.py"
+            app.query_one("#artifact", Input).value = "prices.png"
             await pilot.press("ctrl+enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -59,7 +61,12 @@ def test_keyboard_navigation_and_generation(tmp_path, monkeypatch):
 
     asyncio.run(exercise())
     command, env = launched[0]
-    assert command[-3:] == ["answer.py", "--", "Add two numbers"]
+    assert command[-2:] == ["--", "Add two numbers"]
+    assert command[command.index("--output") + 1] == "answer.py"
+    assert command[command.index("--artifact") + 1] == "prices.png"
+    assert command[command.index("--bundle") + 1].replace("\\", "/").startswith("runs/")
+    assert command[command.index("--executor") + 1] == "docker"
+    assert command[command.index("--runner-image") + 1] == "wizcoder-browser:latest"
     assert "--allow-dependency-downloads" in command
     assert "--allow-network" not in command
     assert env["LLM_PROVIDER"] == "openrouter"

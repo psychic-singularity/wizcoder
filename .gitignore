@@ -6,3 +6,4 @@ __pycache__/
 output.py
 .agents/
 scatterplot.png
+runs/

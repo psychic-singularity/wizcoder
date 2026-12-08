@@ -109,3 +109,12 @@ def test_docker_artifact_copy():
     outcome = runner.execute("# fixture", checks, artifact_paths=["value.txt"])
     assert outcome["is_passed"], outcome["execution_logs"]
     assert outcome["artifacts"]["value.txt"] == b"fixture"
+
+
+
+def test_local_runner_reports_missing_dependency_before_running_tests():
+    outcome = LocalSubprocessExecutor().execute(
+        "raise AssertionError('Must not execute')", TESTS, "wizcoder-test-package-missing==1.0",
+    )
+    assert outcome["status"] == "dependency_error"
+    assert "wizcoder-test-package-missing==1.0" in outcome["execution_logs"]

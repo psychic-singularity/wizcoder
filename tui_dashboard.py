@@ -7,6 +7,7 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 from subprocess import Popen
+from uuid import uuid4
 
 from rich.text import Text
 from textual import on, work
@@ -27,6 +28,7 @@ OPENROUTER_MODELS = [
     ("OpenRouter Free Router", "openrouter/free"),
     ("Particle-1 Free", "particle-ai/particle-1:free"),
 ]
+BROWSER_IMAGE = "wizcoder-browser:latest"
 SESSION_LINE = re.compile(r"Session ([\da-f]{12})\s*$")
 
 
@@ -96,9 +98,13 @@ class WizCoderApp(App):
                             yield Input(value=str(self.defaults.project or Path.cwd()), id="project")
                             yield Label("Dependency lockfile", classes="field-label")
                             yield Input(value=self.defaults.lockfile or "", placeholder="Optional — requirements.lock or package-lock.json", id="lockfile")
-                        with Vertical(id="output-option"):
-                            yield Label("Output file", classes="field-label")
-                            yield Input(value="output.py", id="output")
+                        with Horizontal(id="output-option"):
+                            with Vertical(classes="setting"):
+                                yield Label("Python output", classes="field-label")
+                                yield Input(value="output.py", id="output")
+                            with Vertical(classes="setting"):
+                                yield Label("Artifact file", classes="field-label")
+                                yield Input(placeholder="Optional, e.g. prices.png", id="artifact")
                         with Horizontal(classes="actions"):
                             yield Button("Run task", id="run", variant="primary")
                             yield Button("Diff", id="diff", classes="repo-action")
@@ -114,15 +120,24 @@ class WizCoderApp(App):
                                 yield Select(PROVIDERS, value=provider, allow_blank=False, id="provider")
                             with Vertical(classes="setting"):
                                 yield Label("Runner", classes="field-label")
-                                yield Select([("Docker", "docker"), ("Local · trusted code only", "local")],
-                                             value=self.defaults.executor, allow_blank=False, id="executor")
+                                yield Select(
+                                    [("Docker · Python", "docker"), ("Docker · Browser + charts", "browser"),
+                                     ("Local · trusted code only", "local")],
+                                    value="browser" if self.defaults.executor == "docker"
+                                    and self.defaults.runner_image == BROWSER_IMAGE else self.defaults.executor,
+                                    allow_blank=False, id="executor",
+                                )
                         with Vertical(id="openrouter-options"):
                             yield Label("OpenRouter model", classes="field-label")
                             yield Select(OPENROUTER_MODELS, value="", allow_blank=False, id="openrouter-model")
                         yield Label("Model ID override", classes="field-label")
                         yield Input(placeholder="Optional — overrides the preset or environment", id="model")
-                        yield Label("Runner image", classes="field-label")
-                        yield Input(value=self.defaults.runner_image or "", placeholder="Optional — use the default image", id="runner-image")
+                        yield Label("Runner image override", classes="field-label")
+                        yield Input(
+                            value=self.defaults.runner_image if self.defaults.runner_image not in (None, BROWSER_IMAGE)
+                            else "",
+                            placeholder="Optional, use the selected runner image", id="runner-image",
+                        )
                         yield Checkbox("Allow dependency downloads during setup",
                                        value=self.defaults.allow_dependency_downloads, id="dependencies")
                         yield Checkbox("Allow network access during pytest",
@@ -160,6 +175,8 @@ class WizCoderApp(App):
         label = dict((value, name) for name, value in PROVIDERS).get(provider, str(provider))
         self.query_one("#environment", Static).update(f"{label}{' / ' + model if model else ''}  ·  {runner.upper()}")
         self.query_one("#openrouter-options").display = provider == "openrouter"
+        for setting in ("#dependencies", "#network"):
+            self.query_one(setting, Checkbox).disabled = runner == "local"
 
     def select_mode(self, mode):
         self.mode = mode
@@ -256,14 +273,16 @@ class WizCoderApp(App):
 
     def options(self):
         value = lambda selector: self.query_one(selector, Input).value.strip()
+        runner = self.query_one("#executor", Select).value
         return Namespace(
-            executor=self.query_one("#executor", Select).value,
+            executor="docker" if runner == "browser" else runner,
             project=Path(value("#project")).expanduser() if value("#project") else Path.cwd(),
             lockfile=value("#lockfile") or None,
             output=Path(value("#output") or "output.py").expanduser(),
-            runner_image=value("#runner-image") or None,
-            allow_network=self.query_one("#network", Checkbox).value,
-            allow_dependency_downloads=self.query_one("#dependencies", Checkbox).value,
+            artifact=value("#artifact"),
+            runner_image=value("#runner-image") or (BROWSER_IMAGE if runner == "browser" else None),
+            allow_network=runner != "local" and self.query_one("#network", Checkbox).value,
+            allow_dependency_downloads=runner != "local" and self.query_one("#dependencies", Checkbox).value,
             requirements=self.defaults.requirements,
             test_command=self.defaults.test_command,
             allow_shell=self.defaults.allow_shell,
@@ -298,6 +317,9 @@ class WizCoderApp(App):
                 command.append("--allow-shell")
         else:
             command.extend(["--output", str(options.output)])
+            if options.artifact:
+                bundle = Path("runs") / uuid4().hex[:12]
+                command.extend(["--bundle", str(bundle), "--artifact", options.artifact])
         provider = self.query_one("#provider", Select).value
         environment = {**os.environ, "LLM_PROVIDER": provider, "PYTHONIOENCODING": "utf-8"}
         model = self.query_one("#model", Input).value.strip() or (

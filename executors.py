@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
@@ -82,7 +83,25 @@ class LocalSubprocessExecutor(BaseExecutor):
         self.timeout = timeout
 
     def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
-        del requirements  # Host dependencies are managed by the operator.
+        try:
+            packages = [Requirement(line) for line in requirements_list(requirements)]
+            missing = []
+            for package in packages:
+                if package.marker and not package.marker.evaluate():
+                    continue
+                try:
+                    if not package.specifier.contains(version(package.name), prereleases=True):
+                        missing.append(str(package))
+                except PackageNotFoundError:
+                    missing.append(str(package))
+            if missing:
+                return result(
+                    "dependency_error",
+                    "Missing or incompatible packages in the active Python environment: " + ", ".join(missing)
+                    + ". Install them yourself or select a Docker runner with the required packages.",
+                )
+        except ValueError as exc:
+            return result("dependency_error", str(exc))
         names = validate_artifact_paths(artifact_paths)
         with tempfile.TemporaryDirectory() as folder:
             report = Path(folder) / "report.xml"
@@ -117,7 +136,23 @@ class DockerSandboxExecutor(BaseExecutor):
         return self.lockfile and PurePosixPath(self.lockfile).name == "package-lock.json"
 
     def prepare(self, root, requirements=""):
-        inputs = dependency_inputs(root, self.lockfile, requirements_list(requirements))
+        packages = requirements_list(requirements)
+        if packages and not self.lockfile:
+            plan = (
+                "import json, subprocess, sys\n"
+                "from pathlib import Path\n"
+                "report = '/tmp/wizcoder-pip-plan.json'\n"
+                "status = subprocess.call([sys.executable, '-m', 'pip', '--isolated', 'install', "
+                "'--dry-run', '--no-index', '--no-cache-dir', '--disable-pip-version-check', "
+                "'--only-binary=:all:', '--report', report, '--', *sys.argv[1:]])\n"
+                "sys.exit(status or bool(json.loads(Path(report).read_text())['install']))\n"
+            )
+            probe = self.run_container(None, ["python", "-c", plan, *packages])
+            if probe["is_passed"]:
+                return self.image
+            if probe["status"] in {"runner_error", "timeout"}:
+                raise ValueError(probe["execution_logs"])
+        inputs = dependency_inputs(root, self.lockfile, packages)
         return prepare_image(run_command, self.image, inputs, allow_downloads=self.allow_dependency_downloads)
 
     def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
@@ -157,7 +192,7 @@ class DockerSandboxExecutor(BaseExecutor):
 
     def run_container(self, root, command, *, report_path=None, allow_network=False, artifact_paths=(), image=None):
         name = f"wizcoder-{uuid.uuid4().hex}"
-        mount = f"type=bind,source={Path(root).resolve()},target=/input,readonly"
+        mounts = ["--mount", f"type=bind,source={Path(root).resolve()},target=/input,readonly"] if root else []
         network = "bridge" if allow_network else "none"
         try:
             code, logs = run_command([
@@ -165,7 +200,7 @@ class DockerSandboxExecutor(BaseExecutor):
                 "--memory", "768m", "--cpus", "1", "--pids-limit", "256", "--init",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
-                "--mount", mount, "--user", "10001:10001", image or self.image, *command,
+                *mounts, "--user", "10001:10001", image or self.image, *command,
             ], timeout=15)
             if code:
                 return result("runner_error", logs)

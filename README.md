@@ -43,6 +43,8 @@ Run `python main.py` in an interactive terminal, or launch it explicitly with `p
 
 Use `Ctrl+Enter` to run, `F2` for settings, and `F3` for saved sessions. You can also use the **Run task** button. The output panel shows model and test output while a task is running. Start with `python main.py tui --classic` if you prefer the line-oriented console and session slash commands.
 
+For a browser task that produces a chart, choose **Docker · Browser + charts** in Settings and enable **Allow network access during pytest** if the test visits a live site. Enter a filename such as `prices.png` in **Artifact file** and ask for that file in the task. WizCoder saves it under `runs/<run-id>/artifacts/` and prints the bundle path. Enable dependency downloads only if the task needs packages beyond the preinstalled browser and chart libraries.
+
 ## Generate one solution
 
 ```powershell
@@ -96,7 +98,7 @@ docker build -f Dockerfile.browser -t wizcoder-browser:latest .
 python main.py --runner-image wizcoder-browser:latest --allow-dependency-downloads --allow-network 'Write and test a Selenium script for my public demo page'
 ```
 
-The browser image includes Chromium, a matching ChromeDriver, and Selenium. The browser smoke test uses a local data page with network access disabled.
+The browser image includes Chromium, a matching ChromeDriver, Selenium, and Matplotlib. The smoke test reads a local data page and exports a chart with network access disabled. The Docker runner reuses compatible preinstalled packages for ordinary requirements.
 
 ## Checks
 

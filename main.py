@@ -52,6 +52,7 @@ def generate(args):
     }, config={"recursion_limit": 2 * limit + 2})
     if args.bundle:
         export_bundle(args.bundle, result)
+        print(f"Run bundle saved to {args.bundle}.")
     if not result["is_passed"]:
         print(f"Verification failed after {result['iteration']} attempt(s).", file=sys.stderr)
         return 1

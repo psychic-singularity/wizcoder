@@ -1,49 +1,79 @@
-"""WizCoder CLI — self-correcting AI coding agent."""
+"""WizCoder command-line interface."""
+
+import argparse
+import os
 import sys
-from agent import build_graph
+import tempfile
+from pathlib import Path
 
-# Ensure UTF-8 output encoding on Windows consoles
-if hasattr(sys.stdout, "reconfigure"):
+from agent import build_graph, iteration_limit
+from executors import executor_for
+
+
+def atomic_write(path, content):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False,
+    ) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
     try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def main():
-    task = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else input("Enter your coding task: ")
-    if not task.strip():
-        print("No task provided.")
-        sys.exit(1)
+def generate(args):
+    task = " ".join(args.task).strip() or input("Enter your coding task: ").strip()
+    if not task:
+        raise ValueError("No task provided.")
+    acceptance_tests = args.tests.read_text(encoding="utf-8") if args.tests else ""
+    if args.tests and not acceptance_tests.strip():
+        raise ValueError("The acceptance test file is empty.")
+    limit = iteration_limit()
+    result = build_graph().invoke({
+        "task": task, "code": "", "test_code": "", "requirements": "",
+        "execution_logs": "", "is_passed": False, "iteration": 0, "needs_network": False,
+        "max_iterations": limit, "executor_mode": args.executor, "allow_network": args.allow_network,
+        "runner_image": args.runner_image, "acceptance_tests": acceptance_tests,
+    }, config={"recursion_limit": 2 * limit + 2})
+    if not result["is_passed"]:
+        print(f"Verification failed after {result['iteration']} attempt(s).", file=sys.stderr)
+        return 1
+    atomic_write(args.output, result["code"])
+    print(f"Verified and saved {args.output} after {result['iteration']} attempt(s).")
+    return 0
 
-    print(f"\n[TASK] {task}")
-    app = build_graph()
+
+def add_runner_options(parser):
+    parser.add_argument("--executor", choices=("docker", "local"),
+                        default=os.getenv("WIZCODER_EXECUTOR", "docker"),
+                        help="Only select local for code you trust. Host network access is unrestricted.")
+    parser.add_argument("--allow-network", action="store_true",
+                        help="Enable network access and dependency downloads in Docker.")
+    parser.add_argument("--runner-image", default="wizcoder-runner:latest")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_runner_options(parser)
+    parser.add_argument("--output", type=Path, default=Path("output.py"))
+    parser.add_argument("--tests", type=Path, help="Existing acceptance tests that must pass.")
+    parser.add_argument("task", nargs="*")
+    args = parser.parse_args(argv)
     try:
-        result = app.invoke({
-            "task": task,
-            "code": "",
-            "test_code": "",
-            "requirements": "",
-            "execution_logs": "",
-            "is_passed": False,
-            "iteration": 0,
-            "needs_network": False,
-        })
-    except Exception as e:
-        print(f"\n[ERROR] {e}")
-        sys.exit(1)
-
-    print("\n" + "=" * 65)
-    if result["is_passed"]:
-        print(f"🎉 [SUCCESS] Solution verified and tests passed on iteration {result['iteration']}!")
-    else:
-        print(f"⚠️ [FINISHED] Completed {result['iteration']} iteration(s). Tests did not fully pass.")
-    print("=" * 65)
-
-    with open("output.py", "w", encoding="utf-8") as f:
-        f.write(result["code"])
-    print(f"\n[SAVED] Final code written to output.py\n")
+        executor_for(args.executor)  # Validate configuration before invoking the provider.
+        return generate(args)
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

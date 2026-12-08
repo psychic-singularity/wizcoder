@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 
-from context_budget import compact_history
+from context_budget import ContextBudget, message_tokens
 
 
 class Action(BaseModel):
@@ -43,7 +43,8 @@ READ_TOOLS = {"list_files", "read_file", "search"}
 
 class RepoAgent:
     def __init__(self, model, workspace, executor, *, requirements="", step_limit=18,
-                 allow_shell=False, worker=False, test_command=None):
+                 allow_shell=False, worker=False, test_command=None, context=None):
+        self.context = context or ContextBudget.for_model(model)
         self.provider = model
         self.model = model.with_structured_output(Action)
         self.worker = worker
@@ -64,16 +65,17 @@ class RepoAgent:
         return "end" if state["finished"] or state["steps"] >= self.step_limit else "act"
 
     def run(self, task, messages=(), *, verified=False):
-        if len(task) > 16_000:
-            raise ValueError("Task exceeds the context limit.")
+        request = HumanMessage(content=task)
+        if message_tokens(request) > self.context.history_tokens * 3 // 4:
+            raise ValueError("Task exceeds the context budget. Shorten it or increase --context-window.")
         self.delegations = 0
         outcome = self.graph.invoke({
-            "messages": compact_history([*messages, HumanMessage(content=task)]), "steps": 0,
+            "messages": self.context.compact([*messages, request]), "steps": 0,
             "reply": "", "verified": verified, "finished": False,
         }, config={"recursion_limit": self.step_limit + 2})
         if not outcome["finished"]:
             outcome["reply"] = "Reached the tool step limit. Review the draft and its verification status."
-        outcome["messages"] = compact_history(outcome["messages"])
+        outcome["messages"] = self.context.compact(outcome["messages"])
         return outcome
 
     def act(self, state):
@@ -96,13 +98,13 @@ class RepoAgent:
         messages = [*state["messages"], AIMessage(content=json.dumps(payload))]
         update = {"steps": state["steps"] + 1, "messages": messages}
         if action.action == "reply":
-            return {**update, "messages": compact_history(messages), "reply": action.text[:8000], "finished": True}
+            return {**update, "messages": self.context.compact(messages), "reply": action.text[:8000], "finished": True}
         try:
             output, verified = self.execute(action, state["verified"])
         except (OSError, UnicodeError, ValueError) as exc:
             output, verified = f"Tool error: {exc}", state["verified"]
         messages.append(HumanMessage(content=f"Tool result ({action.action}):\n{output[:8000]}"))
-        return {**update, "messages": compact_history(messages), "verified": verified}
+        return {**update, "messages": self.context.compact(messages), "verified": verified}
 
     def execute(self, action, verified):
         if self.worker and action.action not in READ_TOOLS:
@@ -114,7 +116,7 @@ class RepoAgent:
                 if not action.text.strip():
                     raise ValueError("Provide a focused question for the worker.")
                 self.delegations += 1
-                worker = RepoAgent(self.provider, self.workspace, self.executor, step_limit=5, worker=True)
+                worker = RepoAgent(self.provider, self.workspace, self.executor, step_limit=5, worker=True, context=self.context)
                 return worker.run(action.text)["reply"], verified
             case "shell":
                 if not self.allow_shell:

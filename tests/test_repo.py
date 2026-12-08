@@ -5,7 +5,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 import main
-from context_budget import compact_history
+from context_budget import ContextBudget, message_tokens
 from executors import DockerSandboxExecutor
 from repo_agent import Action, RepoAgent
 from sessions import Session, list_sessions
@@ -123,8 +123,11 @@ def test_context_is_bounded():
     messages = [HumanMessage(content="Earlier user goal")]
     messages += [HumanMessage(content="Tool result (read_file): " + "x" * 7000) for _ in range(30)]
     messages.append(HumanMessage(content="Current goal"))
-    kept = compact_history(messages)
-    assert sum(len(message.content) for message in kept) < 24_000
+    small = ContextBudget.for_model(None, 4096)
+    large = ContextBudget.for_model(None, 16384)
+    kept = small.compact(messages)
+    assert sum(map(message_tokens, kept)) <= small.history_tokens
+    assert len(large.compact(messages)) > len(kept)
     assert "Earlier user goal" in kept[0].content
     assert kept[-1].content == "Current goal"
 

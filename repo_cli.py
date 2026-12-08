@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 from agent import get_llm
+from context_budget import ContextBudget
 from executors import executor_for
 from repo_agent import RepoAgent
 from sessions import DEFAULT_STORE, Session
@@ -13,6 +14,7 @@ from workspace import Workspace
 
 def add_project_options(parser):
     parser.add_argument("--project", type=Path)
+    parser.add_argument("--context-window", type=int, help="Override the model context window in tokens.")
     parser.add_argument("--requirements", type=Path, help="Named Python packages for the project runner.")
     parser.add_argument("--allow-shell", action="store_true", help="Allow Bash in offline Docker copies of the draft.")
     parser.add_argument("--test-command", help="Operator-supplied verification command for a Docker runner.")
@@ -33,11 +35,15 @@ def repo_command(args):
     if args.test_command and args.requirements:
         raise ValueError("Use a prebuilt runner image for dependencies with --test-command.")
     executor = executor_for(args.executor, allow_network=args.allow_network, image=args.runner_image)
+    if args.context_window is not None and args.context_window < 2048:
+        raise ValueError("--context-window must be at least 2048 tokens.")
+    model = get_llm(repo_mode=True, context_window=args.context_window)
+    context = ContextBudget.for_model(model, args.context_window)
     if args.tui:
         with Session.open(args.sessions_dir, project=args.project, session_id=args.session) as session:
             return terminal(
-                session, args.sessions_dir, get_llm(), executor, requirements,
-                allow_shell=args.allow_shell, test_command=args.test_command,
+                session, args.sessions_dir, model, executor, requirements,
+                allow_shell=args.allow_shell, test_command=args.test_command, context=context,
             )
 
     task = " ".join(args.task).strip()
@@ -47,16 +53,16 @@ def repo_command(args):
         with Session.open(args.sessions_dir, project=args.project, session_id=args.session) as session:
             print(f"Session {session.id}")
             outcome = run_turn(
-                session, task, get_llm(), executor, requirements,
-                allow_shell=args.allow_shell, test_command=args.test_command,
+                session, task, model, executor, requirements,
+                allow_shell=args.allow_shell, test_command=args.test_command, context=context,
             )
             return show_result(args, outcome, session.patch, session.publish, atomic_write)
 
     with tempfile.TemporaryDirectory() as folder:
         workspace = Workspace(args.project or Path.cwd(), folder)
         agent = RepoAgent(
-            get_llm(), workspace, executor, requirements=requirements,
-            allow_shell=args.allow_shell, test_command=args.test_command,
+            model, workspace, executor, requirements=requirements,
+            allow_shell=args.allow_shell, test_command=args.test_command, context=context,
         )
         outcome = agent.run(task)
         patch = workspace.patch()

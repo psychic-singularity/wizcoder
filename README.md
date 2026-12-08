@@ -38,7 +38,7 @@ python main.py tui --session SESSION_ID
 
 Repository mode copies tracked files from your current checkout into a draft, including unstaged edits to those files. It excludes untracked files, `.git`, dotenv files other than `.env.example`, symbolic links, and junctions. WizCoder can search and edit UTF-8 text, add files, delegate bounded read-only inspection, and run project tests. It prints or exports a patch. `--apply` or `/apply` checks the verified patch against the checkout before applying it.
 
-The terminal accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact`, and `/quit`. Rewind restores the draft and conversation at a prior turn. The original checkout changes only when you explicitly apply a verified draft. Sessions and baseline snapshots are saved under `~/.wizcoder/sessions` by default. Automatic context compaction retains recent tool output and a short recap of earlier requests.
+The terminal accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact`, and `/quit`. Rewind restores the draft and conversation at a prior turn. The original checkout changes only when you explicitly apply a verified draft. Sessions and baseline snapshots are saved under `~/.wizcoder/sessions` by default. Automatic context compaction uses a local token estimate, keeps a short recap of user requests, and reserves space for system instructions, the action schema, and the next response. The budget uses the configured Ollama context or the provider's advertised input limit, with an 8,192-token fallback. Use repo or tui with --context-window to override it. Ollama uses the same window for inference, and OLLAMA_NUM_CTX sets its default.
 
 ## Runner options
 

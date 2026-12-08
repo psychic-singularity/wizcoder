@@ -1,15 +1,15 @@
 """Interactive terminal for repository sessions."""
 
-from context_budget import compact_history
+from context_budget import ContextBudget
 from repo_agent import RepoAgent
 from sessions import list_sessions
 
 
-def run_turn(session, task, model, executor, requirements, *, allow_shell=False, test_command=None):
+def run_turn(session, task, model, executor, requirements, *, allow_shell=False, test_command=None, context=None):
     with session.workspace() as workspace:
         agent = RepoAgent(
             model, workspace, executor, requirements=requirements,
-            allow_shell=allow_shell, test_command=test_command,
+            allow_shell=allow_shell, test_command=test_command, context=context,
         )
         outcome = agent.run(task, session.messages, verified=session.verified)
         session.save_turn(task, outcome, workspace.patch())
@@ -21,7 +21,8 @@ def show_sessions(store):
         print(f"{session_id}  {repo}")
 
 
-def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, read=input):
+def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, context=None, read=input):
+    context = context or ContextBudget.for_model(model)
     print(f"WizCoder session {session.id} · {session.header['repo']}")
     print("/diff /apply /sessions /rewind [turn] /compact /quit")
     while True:
@@ -48,14 +49,14 @@ def terminal(session, store, model, executor, requirements, *, allow_shell=False
                     session.rewind(turn)
                     print(f"Draft restored to turn {turn}. Use /diff to review it.")
                 case "/compact":
-                    session.compact(compact_history(session.messages, force=True))
+                    session.compact(context.compact(session.messages, force=True))
                     print("Session context compacted.")
                 case _ if verb.startswith("/"):
                     print("Unknown command. Use /diff /apply /sessions /rewind /compact /quit.")
                 case _:
                     outcome = run_turn(
                         session, command, model, executor, requirements,
-                        allow_shell=allow_shell, test_command=test_command,
+                        allow_shell=allow_shell, test_command=test_command, context=context,
                     )
                     print(outcome["reply"])
                     if session.patch:

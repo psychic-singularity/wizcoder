@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 .wizcoder/
 output.py
+.agents/
+scatterplot.png

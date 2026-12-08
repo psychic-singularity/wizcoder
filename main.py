@@ -75,6 +75,8 @@ def main(argv=None):
     from repo_cli import add_project_options, repo_command
 
     tokens = list(sys.argv[1:] if argv is None else argv)
+    if not tokens and sys.stdin.isatty() and sys.stdout.isatty():
+        tokens = ["tui"]
     mode = tokens[0] if tokens and tokens[0] in {"repo", "tui"} else "generate"
     repo_mode = mode != "generate"
     if repo_mode:
@@ -88,6 +90,8 @@ def main(argv=None):
     if repo_mode:
         add_project_options(parser)
         parser.set_defaults(tui=mode == "tui")
+        if mode == "tui":
+            parser.add_argument("--classic", action="store_true", help="Use the line-oriented session console.")
         if mode == "repo":
             parser.add_argument("--patch", type=Path, help="Save the proposed diff.")
             parser.add_argument("--apply", action="store_true", help="Apply the verified diff to the checkout.")
@@ -101,6 +105,11 @@ def main(argv=None):
         parser.add_argument("task", nargs="*")
     args = parser.parse_args(tokens)
     try:
+        if mode == "tui" and not (args.classic or args.list_sessions):
+            from tui_dashboard import WizCoderApp
+
+            WizCoderApp(args).run()
+            return 0
         executor_for(args.executor)  # Validate configuration before invoking the provider.
         return repo_command(args) if repo_mode else generate(args)
     except Exception as exc:

@@ -32,6 +32,17 @@ Particle-1 Free is the default because it is tuned for coding agents and OpenRou
 OpenRouter works with standalone generation, `repo`, and `tui`. Model API requests run from the CLI host. Docker’s network flags control the test workload separately.
 
 
+## Terminal dashboard
+
+Run `python main.py` in an interactive terminal, or launch it explicitly with `python main.py tui`. Use the arrow keys and Enter to choose a workflow. Use Tab to move between fields and buttons.
+
+- **Generate Python** runs a task and saves the passing solution to the selected output file.
+- **Work in a repo** opens or resumes a draft. Choose **Diff** to review the changes and **Apply** to confirm a verified patch.
+- **Saved sessions** opens a previous draft by repository and session ID.
+- **Settings** selects the provider, model, runner image, and network permissions. API keys come from your environment or `.env`.
+
+Use `Ctrl+Enter` to run, `F2` for settings, and `F3` for saved sessions. You can also use the **Run task** button. The output panel shows model and test output while a task is running. Start with `python main.py tui --classic` if you prefer the line-oriented console and session slash commands.
+
 ## Generate one solution
 
 ```powershell
@@ -54,7 +65,7 @@ python main.py tui --session SESSION_ID
 
 Repository mode copies tracked files from your current checkout into a draft, including unstaged edits to those files. It excludes untracked files, `.git`, dotenv files other than `.env.example`, symbolic links, and junctions. WizCoder can search and edit UTF-8 text, add files, delegate bounded read-only inspection, and run project tests. It prints or exports a patch. `--apply` or `/apply` checks the verified patch against the checkout before applying it.
 
-The terminal accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact`, and `/quit`. Rewind restores the draft and conversation at a prior turn. The original checkout changes only when you explicitly apply a verified draft. Sessions and baseline snapshots are saved under `~/.wizcoder/sessions` by default. Automatic context compaction uses a local token estimate, keeps a short recap of user requests, and reserves space for system instructions, the action schema, and the next response. The budget uses the configured Ollama context or the provider's advertised input limit, with an 8,192-token fallback. Use repo or tui with --context-window to override it. Ollama uses the same window for inference, and OLLAMA_NUM_CTX sets its default.
+The classic console accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact`, and `/quit`. Rewind restores the draft and conversation at a prior turn. The original checkout changes only when you explicitly apply a verified draft. Sessions and baseline snapshots are saved under `~/.wizcoder/sessions` by default. Automatic context compaction uses a local token estimate, keeps a short recap of user requests, and reserves space for system instructions, the action schema, and the next response. The budget uses the configured Ollama context or the provider's advertised input limit, with an 8,192-token fallback. Use repo or tui with --context-window to override it. Ollama uses the same window for inference, and OLLAMA_NUM_CTX sets its default.
 
 ## Runner options
 

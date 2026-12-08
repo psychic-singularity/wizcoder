@@ -26,12 +26,7 @@ def add_project_options(parser):
     parser.add_argument("--list-sessions", action="store_true")
 
 
-def repo_command(args):
-    from main import atomic_write
-
-    if args.list_sessions:
-        show_sessions(args.sessions_dir)
-        return 0
+def runner_settings(args):
     requirements = args.requirements.read_text(encoding="utf-8") if args.requirements else ""
     if (args.allow_shell or args.test_command) and args.executor != "docker":
         raise ValueError("--allow-shell and --test-command require the Docker runner.")
@@ -51,6 +46,16 @@ def repo_command(args):
         args.executor, image, args.allow_network, requirements, lock.as_posix() if lock else None,
         test_command,
     ]).encode("utf-8")).hexdigest()
+    return executor, requirements, test_command, verification_key
+
+
+def repo_command(args):
+    from main import atomic_write
+
+    if args.list_sessions:
+        show_sessions(args.sessions_dir)
+        return 0
+    executor, requirements, test_command, verification_key = runner_settings(args)
     if args.context_window is not None and args.context_window < 2048:
         raise ValueError("--context-window must be at least 2048 tokens.")
     model = get_llm(repo_mode=True, context_window=args.context_window)

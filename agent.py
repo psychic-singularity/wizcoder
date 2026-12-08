@@ -25,6 +25,8 @@ from state import GraphState
 
 load_dotenv()
 
+OPENROUTER_DEFAULT_MODEL = "particle-ai/particle-1:free"
+
 def iteration_limit():
     count = int(os.getenv("WIZCODER_MAX_ITERATIONS", "3"))
     if not 1 <= count <= 50:
@@ -65,12 +67,14 @@ def get_llm(*, repo_mode=False, context_window=None):
     Supported providers:
         - "groq"   → Groq cloud (Qwen 3.8 27B or Llama 3.3). Needs GROQ_API_KEY.
         - "gemini" → Google Gemini. Needs GEMINI_API_KEY or GOOGLE_API_KEY.
+        - "openrouter" -> OpenRouter (Particle-1 Free by default). Needs OPENROUTER_API_KEY.
         - "ollama" → Local Ollama server. Needs Ollama running locally. No API key needed.
 
     Configure via .env:
-        LLM_PROVIDER=groq          # or "gemini" or "ollama"
+        LLM_PROVIDER=groq          # or "gemini", "openrouter", or "ollama"
         GROQ_MODEL=qwen/qwen3.8-27b
         GEMINI_MODEL=gemini-3.5-flash-lite
+        OPENROUTER_MODEL=particle-ai/particle-1:free
         OLLAMA_MODEL=qwen2.5-coder:14b
         OLLAMA_BASE_URL=http://localhost:11434
     """
@@ -99,6 +103,24 @@ def get_llm(*, repo_mode=False, context_window=None):
             temperature=0.1,
             max_retries=3,
         )
+    elif provider == "openrouter":
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("Missing OPENROUTER_API_KEY in environment or .env file.")
+
+        from langchain_openrouter import ChatOpenRouter
+
+        model_name = os.getenv("OPENROUTER_MODEL", "").strip() or OPENROUTER_DEFAULT_MODEL
+        return ChatOpenRouter(
+            model=model_name,
+            api_key=api_key,
+            temperature=0.1,
+            max_tokens=4096 if repo_mode else 8192,
+            timeout=120_000,
+            max_retries=1,
+            openrouter_provider={"require_parameters": True},
+            profile={"max_input_tokens": 1_048_576} if model_name == OPENROUTER_DEFAULT_MODEL else None,
+        )
     elif provider == "ollama":
         if ChatOllama is None:
             raise ImportError("langchain-ollama is not installed. Run: pip install langchain-ollama")
@@ -125,7 +147,7 @@ def get_llm(*, repo_mode=False, context_window=None):
             client_kwargs={"timeout": timeout},
         )
     else:
-        raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Supported: 'groq', 'gemini', 'ollama'.")
+        raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Supported: 'groq', 'gemini', 'openrouter', 'ollama'.")
 
 
 def _validate_python(source: str, label: str) -> str | None:

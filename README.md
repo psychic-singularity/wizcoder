@@ -1,6 +1,6 @@
 # WizCoder
 
-WizCoder generates and verifies standalone Python solutions or works across files in an existing Git checkout. Both workflows use LangGraph and support Ollama, Groq, and Gemini.
+WizCoder generates and verifies standalone Python solutions or works across files in an existing Git checkout. Both workflows use LangGraph and support Ollama, Groq, Gemini, and OpenRouter.
 
 ## Setup
 
@@ -15,6 +15,22 @@ docker build -t wizcoder-runner:latest .
 ```
 
 The example config uses local Ollama. Start Ollama and pull the configured model, or set `LLM_PROVIDER=groq` and `GROQ_API_KEY`, or `LLM_PROVIDER=gemini` and `GEMINI_API_KEY`. The corresponding `*_MODEL` setting overrides the model. For Ollama, set OLLAMA_REQUEST_TIMEOUT or OLLAMA_NUM_PREDICT to tune generation on your machine. The provider receives the prompt and any file content or test logs that the agent reads.
+
+### OpenRouter
+
+Install the pinned dependencies with `python -m pip install -r requirements.txt`. Create an API key and set these values in `.env`. [OpenRouter API keys](https://openrouter.ai/settings/keys)
+
+```dotenv
+LLM_PROVIDER=openrouter
+OPENROUTER_API_KEY=your-key
+# Optional. The value below is the default.
+OPENROUTER_MODEL=particle-ai/particle-1:free
+```
+
+Particle-1 Free is the default because it is tuned for coding agents and OpenRouter lists it with structured output, tool calling, a 1,048,576-token context, and zero input and output pricing. The CLI sends a structured tool request and requires a route that supports it. Free endpoints have usage limits and availability can change. Set `OPENROUTER_MODEL` to another tool-capable model if needed, such as `openrouter/free` to use OpenRouter’s free model router. A paid model ID uses that model’s published pricing. [Particle-1 Free](https://openrouter.ai/particle-ai/particle-1%3Afree) · [Free model router](https://openrouter.ai/openrouter/free)
+
+OpenRouter works with standalone generation, `repo`, and `tui`. Model API requests run from the CLI host. Docker’s network flags control the test workload separately.
+
 
 ## Generate one solution
 

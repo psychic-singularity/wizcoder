@@ -26,7 +26,7 @@ def result(status, logs, **details):
 
 def test_result(code, logs, report):
     try:
-        if report.stat().st_size > 4_000_000:
+        if report.is_symlink() or report.stat().st_size > 4_000_000:
             return result("runner_error", "Test report exceeded the size limit.")
         root = ElementTree.parse(report).getroot()
         suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
@@ -115,17 +115,29 @@ class DockerSandboxExecutor(BaseExecutor):
             "os.execv(sys.executable, [sys.executable, '-m', 'pytest', "
             f"    '--junitxml={report_path}', '--', *sys.argv[2 + count:]])\n"
         )
+        return self.run_container(root, ["python", "-c", script, str(len(packages)), *packages, *paths],
+                                  report_path=report_path, allow_network=self.allow_network)
+
+    def run_shell(self, root, command):
+        script = (
+            "import os, shutil, sys\n"
+            "shutil.copytree('/input', '/home/runner/project')\n"
+            "os.chdir('/home/runner/project')\n"
+            "os.execv('/bin/bash', ['/bin/bash', '--noprofile', '--norc', '-c', sys.argv[1]])\n"
+        )
+        return self.run_container(root, ["python", "-c", script, command])
+
+    def run_container(self, root, command, *, report_path=None, allow_network=False):
         name = f"wizcoder-{uuid.uuid4().hex}"
         mount = f"type=bind,source={Path(root).resolve()},target=/input,readonly"
-        network = "bridge" if self.allow_network else "none"
+        network = "bridge" if allow_network else "none"
         try:
             code, logs = run_command([
                 "docker", "create", "--name", name, "--pull", "never", "--network", network,
                 "--memory", "512m", "--cpus", "1", "--pids-limit", "96", "--init",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--log-opt", "max-size=1m", "--log-opt", "max-file=1",
-                "--mount", mount, self.image, "python", "-c", script, str(len(packages)),
-                *packages, *paths,
+                "--mount", mount, "--user", "10001:10001", self.image, *command,
             ], timeout=15)
             if code:
                 return result("runner_error", logs)
@@ -135,6 +147,8 @@ class DockerSandboxExecutor(BaseExecutor):
             )
             if status or not exit_code.isdecimal():
                 return result("runner_error", logs or exit_code)
+            if not report_path:
+                return result("passed" if code == int(exit_code) == 0 else "command_failure", logs)
             if int(exit_code) == 93:
                 return result("dependency_error", logs)
             with tempfile.TemporaryDirectory() as folder:

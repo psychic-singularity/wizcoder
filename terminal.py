@@ -1,31 +1,13 @@
 """Interactive terminal for repository sessions."""
 
-from langchain_core.messages import HumanMessage
-
+from context_budget import compact_history
 from repo_agent import RepoAgent
 from sessions import list_sessions
 
 
-def compress_history(messages, keep=8):
-    if len(messages) <= keep:
-        return messages
-    omitted = messages[:-keep]
-    tasks = [message.content[:240] for message in omitted
-             if isinstance(message.content, str) and isinstance(message, HumanMessage)
-             and not message.content.startswith(("Tool result (", "Earlier session context:"))]
-    prior = [message.content[-800:] for message in omitted
-             if isinstance(message.content, str) and message.content.startswith("Earlier session context:")]
-    summary = "\n".join([*prior[-1:], *tasks[-5:]])[-1800:]
-    return [
-        HumanMessage(content=f"Earlier session context:\n{summary}\n"
-                     f"{len(omitted)} earlier messages compacted. Inspect the current draft for file state."),
-        *messages[-keep:],
-    ]
-
-
-def run_turn(session, task, model, executor, requirements):
+def run_turn(session, task, model, executor, requirements, *, allow_shell=False):
     with session.workspace() as workspace:
-        agent = RepoAgent(model, workspace, executor, requirements=requirements)
+        agent = RepoAgent(model, workspace, executor, requirements=requirements, allow_shell=allow_shell)
         outcome = agent.run(task, session.messages, verified=session.verified)
         session.save_turn(task, outcome, workspace.patch())
     return outcome
@@ -36,7 +18,7 @@ def show_sessions(store):
         print(f"{session_id}  {repo}")
 
 
-def terminal(session, store, model, executor, requirements, *, read=input):
+def terminal(session, store, model, executor, requirements, *, allow_shell=False, read=input):
     print(f"WizCoder session {session.id} · {session.header['repo']}")
     print("/diff /apply /sessions /rewind [turn] /compact /quit")
     while True:
@@ -63,12 +45,12 @@ def terminal(session, store, model, executor, requirements, *, read=input):
                     session.rewind(turn)
                     print(f"Draft restored to turn {turn}. Use /diff to review it.")
                 case "/compact":
-                    session.compact(compress_history(session.messages))
+                    session.compact(compact_history(session.messages, force=True))
                     print("Session context compacted.")
                 case _ if verb.startswith("/"):
                     print("Unknown command. Use /diff /apply /sessions /rewind /compact /quit.")
                 case _:
-                    outcome = run_turn(session, command, model, executor, requirements)
+                    outcome = run_turn(session, command, model, executor, requirements, allow_shell=allow_shell)
                     print(outcome["reply"])
                     if session.patch:
                         print("Draft tests passed." if outcome["verified"] else "Draft requires verification.")

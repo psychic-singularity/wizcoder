@@ -117,3 +117,52 @@ def test_terminal_slash_commands(sample_repo, tmp_path, capsys):
         assert session.id in output
     assert "draft has no edits" in output
     assert "Draft restored to turn 0" in output
+
+from context_budget import compact_history
+from executors import DockerSandboxExecutor
+from repo_agent import RepoAgent
+
+
+def test_context_is_bounded():
+    messages = [HumanMessage(content="Earlier user goal")]
+    messages += [HumanMessage(content="Tool result (read_file): " + "x" * 7000) for _ in range(30)]
+    messages.append(HumanMessage(content="Current goal"))
+    kept = compact_history(messages)
+    assert sum(len(message.content) for message in kept) < 24_000
+    assert "Earlier user goal" in kept[0].content
+    assert kept[-1].content == "Current goal"
+
+
+def test_worker_cannot_write_or_run_tools(sample_repo, tmp_path):
+    directory = tmp_path / "session"
+    directory.mkdir()
+    workspace = Workspace(sample_repo, directory)
+    model = Model([
+        Action(action="delegate", text="Find the first value."),
+        Action(action="write_file", path="unexpected.py", text="forbidden"),
+        Action(action="run_tests"),
+        Action(action="read_file", path="first.py"),
+        Action(action="reply", text="first.py contains the first value."),
+        Action(action="shell", text="echo forbidden"),
+        Action(action="reply", text="Done."),
+    ])
+    engine = RepoAgent(model, workspace, None)
+    outcome = engine.run("Inspect the first value.")
+    messages = [message.content for message in outcome["messages"]]
+    assert any("first.py contains the first value" in message for message in messages)
+    assert any("--allow-shell" in message for message in messages)
+    assert not (workspace.draft / "unexpected.py").exists()
+
+
+@pytest.mark.skipif(not __import__("os").getenv("WIZCODER_DOCKER_TEST"), reason="runner image required")
+def test_shell_runs_in_disposable_copy(sample_repo, tmp_path):
+    import os
+
+    directory = tmp_path / "session"
+    directory.mkdir()
+    workspace = Workspace(sample_repo, directory)
+    runner = DockerSandboxExecutor(image=os.environ["WIZCODER_DOCKER_TEST"])
+    outcome = runner.run_shell(workspace.draft, "echo fixture > first.py; cat first.py")
+    assert outcome["is_passed"], outcome["execution_logs"]
+    assert "fixture" in outcome["execution_logs"]
+    assert workspace.read("first.py") == "NUMBER = 1\n"

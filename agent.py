@@ -324,6 +324,7 @@ def execute_code(state: GraphState) -> dict:
         "execution_logs": clean_logs,
         "is_passed": result["is_passed"],
         "iteration": state.get("iteration", 0) + 1,
+        "requirements": result.get("requirements", state.get("requirements", "")),
     }
 
 

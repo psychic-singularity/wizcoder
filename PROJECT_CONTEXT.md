@@ -2,45 +2,51 @@
 
 ## What Is WizCoder?
 
-WizCoder is a **self-correcting AI coding agent** built with **LangGraph** (graph-based orchestration) and **Google Gemini** (LLM). Given a natural-language programming task, it:
+WizCoder is an **autonomous, self-correcting AI coding agent** built with **LangGraph** (graph-based orchestration) and **multi-provider LLM support** (Groq, Google Gemini, and local Ollama). Given a natural-language programming task, it:
 
-1. Generates Python code **and** pytest tests using Gemini's structured output.
-2. Executes the code against the tests in an isolated environment (local subprocess or Docker sandbox).
-3. If tests fail, feeds the failure tracebacks back to the LLM to self-correct.
-4. Loops up to a configurable max number of iterations until tests pass or the limit is hit.
+1. **Streams reasoning, code, and pytest unit tests** live to the terminal using structured Pydantic schemas.
+2. **Executes code against tests** in an isolated sandbox (host subprocess or Docker container).
+3. **Diagnoses failures:** If tests fail or syntax errors occur, feeds execution tracebacks back to the LLM to self-correct.
+4. **Loops autonomously** up to a configurable maximum number of iterations (`WIZCODER_MAX_ITERATIONS`, default 3) until all assertions pass cleanly.
+5. **Saves verified code** to `output.py`.
 
-**Tech stack:** Python, LangChain, LangGraph, Google Gemini API, Pydantic, pytest, Docker.
+**Tech Stack:** Python 3.11+, LangGraph, LangChain, Groq, Google Gemini API, Ollama (local), Pydantic v2, pytest, Selenium 4.x, Docker.
 
 ---
 
 ## Architecture Overview
 
 ```
-User Task (plain English)
+User Task (CLI argument or interactive prompt)
         │
         ▼
-┌──────────────────────┐
-│  generate_or_fix_code │  ◄── Node 1 (LLM call)
-│  (agent.py)           │      Generates code + tests on iter 0
-│                       │      Fixes code using error logs on iter 1+
-└──────────┬───────────┘
-           │  returns: { code, test_code }
-           ▼
-┌──────────────────────┐
-│    execute_code       │  ◄── Node 2 (Sandbox execution)
-│    (agent.py)         │      Runs code via LocalSubprocess or Docker
-└──────────┬───────────┘
-           │  returns: { execution_logs, is_passed, iteration }
-           ▼
-┌──────────────────────┐
-│   should_continue     │  ◄── Conditional Router (NOT YET BUILT)
-│                       │      if is_passed → END
-│                       │      if iteration >= max → END
-│                       │      else → loop back to Node 1
-└──────────────────────┘
+┌──────────────────────────┐
+│  generate_or_fix_code    │  ◄── Node 1 (LLM Call + Live Token Streaming)
+│  (agent.py)              │      • Iteration 0: Initial implementation + unit tests
+│                          │      • Iteration 1+: Self-correction using pytest failure tracebacks
+│                          │      • Real-time token streaming ([REASONING], [CODE], [TESTS])
+│                          │      • Markdown fence stripping & AST syntax validation
+└───────────┬──────────────┘
+            │  returns: { code, test_code, requirements, needs_network }
+            ▼
+┌──────────────────────────┐
+│       execute_code       │  ◄── Node 2 (Execution Layer)
+│       (agent.py)         │      • Runs pytest via LocalSubprocess or Docker Sandbox
+│                          │      • Dynamic dependency installation (`pip install`)
+│                          │      • Network-aware timeouts for Selenium / web tasks
+│                          │      • Live execution progress & traceback reporting
+└───────────┬──────────────┘
+            │  returns: { execution_logs, is_passed, iteration }
+            ▼
+┌──────────────────────────┐
+│     should_continue      │  ◄── Conditional Router
+│       (agent.py)         │      • If is_passed == True → END (Save to output.py)
+│                          │      • If iteration >= MAX_ITERATIONS → END
+│                          │      • Else → loop back to Node 1
+└──────────────────────────┘
 ```
 
-The whole thing is wired together as a **LangGraph StateGraph** using `GraphState` as shared state.
+The entire workflow is wired as a **LangGraph StateGraph** using `GraphState` as shared state.
 
 ---
 
@@ -48,170 +54,144 @@ The whole thing is wired together as a **LangGraph StateGraph** using `GraphStat
 
 ```
 wizcoder/
-├── .env                  # API keys and config
-├── .gitignore
-├── Dockerfile            # Lightweight Python 3.11 image for sandboxed execution
+├── .env                  # Active provider keys, model selection, and executor mode
+├── .gitignore            # Git ignore rules
+├── Dockerfile            # Python 3.11 image for isolated containerized execution
+├── requirements.txt      # Project dependencies
 ├── state.py              # GraphState TypedDict definition
 ├── executors.py          # BaseExecutor, LocalSubprocessExecutor, DockerSandboxExecutor
-├── agent.py              # LLM nodes (generate_or_fix_code, execute_code)
-├── skills-lock.json      # Antigravity skill lock file
-├── .venv/                # Python virtual environment
-├── __pycache__/
-└── .agents/              # Antigravity agent skills
+├── agent.py              # LangGraph nodes, LLM provider factory, streaming & AST checks
+├── main.py               # CLI entry point with live streaming and execution reporting
+├── output.py             # Final generated and verified Python code
+├── scatterplot.png       # Generated artifacts (e.g. from data visualization tasks)
+├── .venv/                # Virtual environment
+└── .agents/              # Agent skills & customizations
 ```
 
 ---
 
-## What Has Been Built (File-by-File)
+## Implemented Components (File-by-File)
 
 ### 1. `state.py` — Graph State Definition
 
-Defines `GraphState`, a `TypedDict` that flows through every node in the graph:
+Defines `GraphState`, the central `TypedDict` passing between graph nodes:
 
-| Field            | Type   | Purpose                                          |
-|------------------|--------|--------------------------------------------------|
-| `task`           | `str`  | The user's natural-language problem description   |
-| `code`           | `str`  | Generated Python implementation                   |
-| `test_code`      | `str`  | Generated pytest test suite                       |
-| `execution_logs` | `str`  | stdout/stderr/tracebacks from test execution      |
-| `is_passed`      | `bool` | Whether all tests passed (exit code 0)            |
-| `iteration`      | `int`  | Current loop counter (used to cap retries)        |
+| Field | Type | Purpose |
+| :--- | :--- | :--- |
+| `task` | `str` | User's natural-language programming prompt |
+| `code` | `str` | Python implementation code |
+| `test_code` | `str` | Pytest test suite code |
+| `requirements` | `str` | Pip dependencies needed by the code (newline-separated) |
+| `needs_network` | `bool` | True if code requires network access (e.g., Selenium scraping) |
+| `execution_logs` | `str` | Standard output, stderr, and failure tracebacks from pytest |
+| `is_passed` | `bool` | True when all tests pass (exit code 0) |
+| `iteration` | `int` | Current loop counter |
 
-### 2. `executors.py` — Code Execution Layer
+---
 
-- **`BaseExecutor`** — Abstract base class defining the `.execute(code, test_code) -> dict` contract.
-- **`_prepare_workspace()`** — Helper that writes `solution.py` and `test_solution.py` into a temp directory, with an auto-import header so tests can access solution symbols.
-- **`LocalSubprocessExecutor`** — Runs pytest via `subprocess.run()` in a temp directory on the host machine. Configurable timeout (default 15s). Used for development/quick iteration.
-- **`DockerSandboxExecutor`** — Runs pytest inside a Docker container with strict isolation:
-  - `--network none` (no internet access)
-  - `--memory 256m` (memory cap)
-  - `--cpus 1.0` (CPU limit)
-  - Volume-mounts the temp directory into the container
-  - Uses the `wizcoder-runner:latest` image
-  - Configurable timeout (default 20s)
+### 2. `agent.py` — LLM Factory, Streaming, & Graph Definition
 
-### 3. `Dockerfile` — Sandbox Container Image
+- **Multi-Provider LLM Engine (`get_llm()`):**
+  - **Groq (`LLM_PROVIDER=groq`):** Ultra-fast cloud inference (~250+ tok/s). Supports models like `openai/gpt-oss-120b` and `qwen/qwen3.8-27b` with `max_tokens=8192`.
+  - **Ollama (`LLM_PROVIDER=ollama`):** 100% offline local inference on CPU/GPU via `langchain-ollama`. Defaults to `qwen2.5-coder:14b` with `num_predict=8192`.
+  - **Google Gemini (`LLM_PROVIDER=gemini`):** Google AI Studio models (e.g. `gemini-3.5-flash-lite`).
+- **Structured Output Schema (`CodeGenerationOutput`):**
+  Pydantic model enforcing strict separation between `reasoning`, `code`, `test_code`, `requirements`, and `needs_network`.
+- **Live Terminal Token Streaming:**
+  Streams reasoning, implementation code, and test assertions in real-time as tokens arrive using `structured_llm.stream()` with Windows UTF-8 safety.
+- **Robustness & Inversion Protections:**
+  - `_clean_code_fences()`: Automatically strips markdown backticks (````python ... ````) from output fields before execution.
+  - **Field Inversion Guard:** Detects if the model mistakenly puts `def test_...` into the `code` field and automatically swaps them back.
+  - `_validate_python()`: AST pre-validation that catches truncated output or unclosed brackets before running the executor.
+- **Graph Compilation (`build_graph()`):**
+  Compiles `StateGraph` with conditional routing via `should_continue()` and `MAX_ITERATIONS`.
 
-```dockerfile
-FROM python:3.11-slim
-WORKDIR /app
-RUN pip install --no-cache-dir pytest
-```
+---
 
-Minimal image. Just Python 3.11 + pytest. Build with: `docker build -t wizcoder-runner:latest .`
+### 3. `executors.py` — Execution & Sandbox Layer
 
-### 4. `agent.py` — LLM Nodes
+- **`BaseExecutor`**: Abstract base class defining `.execute(code, test_code, requirements)`.
+- **`_prepare_workspace()`**:
+  - Writes `solution.py` and `test_solution.py` into an isolated temporary directory.
+  - Automatically injects test harness header (`from solution import *`).
+  - Automatically redirects any hallucinated imports (e.g. `from your_script_file import ...` → `from solution import ...`).
+- **`LocalSubprocessExecutor`**:
+  - Executes code and pytest locally using host Python.
+  - Auto-installs missing dependencies specified in `requirements`.
+  - Dynamically extends timeout to 60s when `needs_network=True` (for browser startup and page loads).
+- **`DockerSandboxExecutor`**:
+  - Executes inside an isolated container with memory caps (`512m`/`256m`) and CPU quotas (`1.0`).
+  - Network isolation toggling: `--network none` for security, or enabled when `needs_network=True`.
 
-- **`CodeGenerationOutput`** — Pydantic model enforcing structured output from Gemini:
-  - `reasoning`: step-by-step explanation
-  - `code`: the Python implementation
-  - `test_code`: pytest test functions
+---
 
-- **`get_llm()`** — Initializes `ChatGoogleGenerativeAI` using `GEMINI_API_KEY` from `.env`. Model defaults to `gemini-3.5-flash-lite`, configurable via `GEMINI_MODEL` env var. Temperature set to 0.1 for deterministic output.
+### 4. `main.py` — CLI Interface
 
-- **`generate_or_fix_code(state)`** — **Node 1**:
-  - **Iteration 0**: Sends the user task to Gemini with a "generate code + tests" system prompt. Returns `{ code, test_code }`.
-  - **Iteration 1+**: Sends the original task, current code, current tests, AND the pytest failure tracebacks to Gemini with a "debug and fix" system prompt. Returns corrected `{ code, test_code }`.
+- Accepts tasks via command-line arguments: `py main.py "your task"` or interactive prompt.
+- Reconfigures Windows standard streams for clean UTF-8 encoding.
+- Invokes compiled graph, displaying live iteration banners, real-time code streaming, and execution progress.
+- Writes the final code to `output.py` upon completion.
 
-- **`execute_code(state)`** — **Node 2**:
-  - Reads `WIZCODER_EXECUTOR` env var (`"local"` or `"docker"`, defaults to `"local"`).
-  - Instantiates the appropriate executor and runs `code` against `test_code`.
-  - Returns `{ execution_logs, is_passed, iteration + 1 }`.
+---
 
 ### 5. `.env` — Environment Configuration
 
-| Variable             | Value                    | Purpose                               |
-|----------------------|--------------------------|---------------------------------------|
-| `GEMINI_API_KEY`     | (set)                    | Google Gemini API key                  |
-| `GEMINI_MODEL`       | `gemini-3.5-flash`       | Which Gemini model to use              |
-| `WIZCODER_EXECUTOR`  | `docker`                 | Executor backend (`local` or `docker`) |
+```env
+# LLM Provider: "groq", "gemini", or "ollama"
+LLM_PROVIDER=ollama
 
----
+# Groq Cloud Settings
+GROQ_API_KEY=your_groq_api_key
+GROQ_MODEL=openai/gpt-oss-120b
 
-## What Still Needs To Be Done
+# Ollama Local Settings
+OLLAMA_MODEL=qwen2.5-coder:14b
+OLLAMA_BASE_URL=http://localhost:11434
 
-### Step 1: Conditional Router — `should_continue` ⬜
-A function that decides whether to loop back to `generate_or_fix_code` or end the graph.
+# Gemini Settings
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-3.5-flash-lite
 
-```
-Logic:
-  - If is_passed == True → return "end" (tests passed, we're done)
-  - If iteration >= MAX_ITERATIONS (e.g., 3) → return "end" (give up)
-  - Else → return "generate" (loop back for another fix attempt)
-```
-
-This gets wired into LangGraph as a `conditional_edge` after `execute_code`.
-
-### Step 2: LangGraph Compilation — `build_graph()` ⬜
-Assemble the full `StateGraph`:
-
-```python
-from langgraph.graph import StateGraph, END
-
-graph = StateGraph(GraphState)
-graph.add_node("generate", generate_or_fix_code)
-graph.add_node("execute", execute_code)
-graph.add_edge("generate", "execute")
-graph.add_conditional_edges("execute", should_continue, {
-    "generate": "generate",
-    "end": END,
-})
-graph.set_entry_point("generate")
-app = graph.compile()
-```
-
-### Step 3: Entry Point / CLI — `main.py` ⬜
-A runnable script that:
-- Accepts a task string (via CLI arg or interactive prompt)
-- Invokes the compiled graph with initial state
-- Prints the final result (generated code, test status, iteration count)
-
-Example usage: `python main.py "Write a function that checks if a string is a palindrome"`
-
-### Step 4 (Optional): Enhancements ⬜
-- **Logging / Pretty Output** — Rich console output showing each iteration's status
-- **requirements.txt / pyproject.toml** — Pin dependencies for reproducibility
-- **Error handling** — Graceful failure if Docker isn't running, API key is invalid, etc.
-- **Web UI / API** — FastAPI or Streamlit frontend to submit tasks and view results
-- **Multi-language support** — Extend beyond Python (JavaScript, etc.)
-
----
-
-## Dependencies (to be formalized)
-
-```
-langchain-core
-langchain-google-genai
-langgraph
-pydantic
-python-dotenv
-pytest
+# Execution Backend: "local" or "docker"
+WIZCODER_EXECUTOR=local
+WIZCODER_MAX_ITERATIONS=3
 ```
 
 ---
 
-## How To Run (once complete)
+## Selenium & Web Scraping Integration
 
-```bash
-# 1. Install dependencies
-pip install langchain-core langchain-google-genai langgraph pydantic python-dotenv pytest
-
-# 2. Set up .env with your Gemini API key
-
-# 3. (Optional) Build Docker image for sandboxed execution
-docker build -t wizcoder-runner:latest .
-
-# 4. Run
-python main.py "Write a function that returns the nth Fibonacci number"
-```
+WizCoder includes full support for web automation tasks:
+- **Native Selenium Manager:** Instructs models to use native `webdriver.Chrome(options=options)` (Selenium 4.6+), eliminating lockfile deadlocks caused by obsolete `webdriver-manager`.
+- **Headless Chrome Boilerplate:** Pre-configured with `--headless`, `--no-sandbox`, `--disable-dev-shm-usage`, and realistic User-Agents.
+- **Dynamic Timeouts:** Grants scrapers up to 60 seconds per test run to prevent premature test timeouts.
 
 ---
 
-## Git History
+## How to Run
 
-| Commit   | Message                                 |
-|----------|-----------------------------------------|
-| `7a77b80`| Initial structure for sandboxing done   |
-| `33c2571`| Agent state written                     |
+### 1. Prerequisites & Virtual Environment
 
-**Branch:** `main` — working tree clean, up to date with `origin/main`.
+```powershell
+# Activate virtual environment
+.\.venv\Scripts\Activate.ps1
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 2. Choose LLM Provider in `.env`
+
+- **For Free Fast Cloud Inference (Recommended):** Set `LLM_PROVIDER=groq` and `GROQ_MODEL=openai/gpt-oss-120b` (or `qwen/qwen3.8-27b`).
+- **For Offline Local Inference:** Set `LLM_PROVIDER=ollama`, ensure Ollama is running (`ollama serve`), and pull the coder model (`ollama pull qwen2.5-coder:14b`).
+
+### 3. Run a Task
+
+```powershell
+py main.py "Write a function that scrapes Flipkart shampoo prices and plots a scatter plot"
+```
+Or run interactively:
+```powershell
+py main.py
+```
+Output will stream live in your terminal, and the final solution will be saved to `output.py`.

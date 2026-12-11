@@ -5,6 +5,7 @@ import re
 import shutil
 import stat
 import subprocess
+from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
@@ -50,11 +51,18 @@ def safe_path(root, relative):
     return current
 
 
-def snapshot(repo, target):
-    paths = git(["ls-files", "--cached", "-z"], repo).decode("utf-8").split("\0")
+def snapshot(repo, target, include_untracked=()):
+    paths = set(git(["ls-files", "--cached", "-z"], repo).decode("utf-8").split("\0"))
+    if include_untracked:
+        available = set(git(["ls-files", "--others", "--exclude-standard", "-z"], repo).decode("utf-8").split("\0"))
+        for relative in include_untracked:
+            source = safe_path(repo, relative)
+            if relative not in available or not source.is_file():
+                raise ValueError(f"Select an untracked, unignored regular file: {relative}")
+            paths.add(relative)
     target.mkdir()
     target.chmod(0o755)
-    for relative in sorted(set(filter(None, paths))):
+    for relative in sorted(filter(None, paths)):
         try:
             source = safe_path(repo, relative)
         except ValueError:
@@ -71,27 +79,59 @@ def snapshot(repo, target):
 
 
 class Workspace:
-    def __init__(self, repo, directory, *, existing=False):
+    def __init__(self, repo, directory, *, existing=False, include_untracked=()):
         self.repo = Path(git(["rev-parse", "--show-toplevel"], Path(repo)).decode("utf-8").strip())
         self.directory = Path(directory)
         self.base = self.directory / "baseline"
         self.draft = self.directory / "draft"
         if not existing:
-            snapshot(self.repo, self.base)
+            snapshot(self.repo, self.base, include_untracked)
             shutil.copytree(self.base, self.draft)
 
     def files(self):
         return sorted(path.relative_to(self.draft).as_posix()
                       for path in self.draft.rglob("*") if path.is_file())
 
-    def read(self, relative):
+    def read(self, relative, *, start_line=None, end_line=None):
         path = safe_path(self.draft, relative)
-        if path.stat().st_size > 128_000:
-            raise ValueError("File exceeds the workspace text limit.")
-        text = path.read_bytes().decode("utf-8")
+        if start_line is None and end_line is None:
+            if path.stat().st_size > 128_000:
+                raise ValueError("File exceeds the workspace text limit. Request a line range.")
+            content = path.read_bytes()
+        else:
+            if start_line is None or end_line is None or not 1 <= start_line <= end_line:
+                raise ValueError("Provide an inclusive line range with 1 <= start_line <= end_line.")
+            parts = []
+            size = 0
+            with path.open("rb") as stream:
+                for line in islice(stream, start_line - 1, end_line):
+                    size += len(line)
+                    if size > 128_000:
+                        raise ValueError("Line range exceeds the workspace text limit.")
+                    parts.append(line)
+            if not parts:
+                raise ValueError("The start line is past the end of the file.")
+            content = b"".join(parts)
+        text = content.decode("utf-8")
         if "\0" in text:
             raise ValueError("Workspace editing supports UTF-8 text.")
         return text.replace("\r\n", "\n")
+
+    def rename(self, source, destination):
+        original = safe_path(self.draft, source)
+        target = safe_path(self.draft, destination)
+        if not original.is_file():
+            raise ValueError(f"Source is not a draft file: {source}")
+        if target.exists():
+            raise ValueError(f"Destination already exists: {destination}")
+        self.ensure_parent(target)
+        original.rename(target)
+
+    def delete(self, relative):
+        path = safe_path(self.draft, relative)
+        if not path.is_file():
+            raise ValueError(f"Path is not a draft file: {relative}")
+        path.unlink()
 
     def write(self, relative, text, *, old=None):
         path = safe_path(self.draft, relative)
@@ -110,9 +150,12 @@ class Workspace:
         encoded = text.encode("utf-8")
         if len(encoded) > 128_000 or "\0" in text:
             raise ValueError("Edit exceeds the workspace text limit.")
-        path.parent.mkdir(parents=True, exist_ok=True)
+        self.ensure_parent(path)
         path.write_bytes(encoded)
         path.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
+
+    def ensure_parent(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
         for parent in path.parents:
             if parent == self.draft:
                 break
@@ -121,7 +164,7 @@ class Workspace:
     def patch(self, base="baseline"):
         diff = git(
             ["-c", "core.quotePath=false", "diff", "--no-index", "--no-ext-diff",
-             "--no-textconv", "--binary", "--", base, "draft"],
+             "--no-textconv", "--no-renames", "--binary", "--", base, "draft"],
             self.directory, allowed=(0, 1),
         )
         output = []

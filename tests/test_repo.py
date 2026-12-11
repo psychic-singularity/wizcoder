@@ -153,6 +153,12 @@ def test_worker_cannot_write_or_run_tools(sample_repo, tmp_path):
     assert not (workspace.draft / "unexpected.py").exists()
 
 
+def test_action_accepts_provider_null_line_ranges():
+    action = Action(action="list_files", start_line="None", end_line="null")
+    assert action.start_line is None
+    assert action.end_line is None
+
+
 @pytest.mark.skipif(not os.getenv("WIZCODER_DOCKER_TEST"), reason="runner image required")
 def test_shell_runs_in_disposable_copy(sample_repo, tmp_path):
     directory = tmp_path / "session"
@@ -193,3 +199,82 @@ def test_session_verification_requires_matching_runner_settings(sample_repo, tmp
         assert not session.verified_for("runner-b")
         with pytest.raises(ValueError, match="current runner settings"):
             session.publish(verification_key="runner-b")
+
+def test_resume_selected_untracked_with_rename_and_delete(sample_repo, tmp_path):
+    (sample_repo / "notes.txt").write_bytes(b"first\nsecond\nthird\n")
+    (sample_repo / "excluded.txt").write_bytes(b"excluded\n")
+    store = tmp_path / "sessions"
+    with Session.open(store, project=sample_repo, include_untracked=["notes.txt"]) as session:
+        identity = session.id
+        with session.workspace() as workspace:
+            assert "excluded.txt" not in workspace.files()
+            agent = RepoAgent(Model([]), workspace, None)
+            assert agent.execute(Action(action="read_file", path="notes.txt", start_line=2, end_line=3), True) == (
+                "second\nthird\n", True,
+            )
+            assert agent.execute(Action(action="rename_file", path="notes.txt", destination="docs/notes.txt"), True)[1] is False
+            assert agent.execute(Action(action="delete_file", path="second.py"), True)[1] is False
+            session.save_turn("edit", {"messages": [], "verified": False, "reply": "draft"}, workspace.patch())
+        assert (sample_repo / "notes.txt").is_file()
+        assert (sample_repo / "second.py").is_file()
+        with pytest.raises(ValueError, match="before applying"):
+            session.publish()
+    with Session.open(store, session_id=identity) as session:
+        with session.workspace() as workspace:
+            assert workspace.read("docs/notes.txt") == "first\nsecond\nthird\n"
+            assert "second.py" not in workspace.files()
+        session.save_turn("tests", {"messages": [], "verified": True, "reply": "verified"}, session.patch)
+        assert session.publish()
+    assert not (sample_repo / "notes.txt").exists()
+    assert not (sample_repo / "second.py").exists()
+    assert (sample_repo / "docs" / "notes.txt").is_file()
+    assert (sample_repo / "excluded.txt").is_file()
+
+
+def test_explicit_untracked_paths_cannot_include_ignored_files(sample_repo, tmp_path):
+    (sample_repo / ".gitignore").write_bytes(b"ignored.txt\n")
+    (sample_repo / "ignored.txt").write_bytes(b"ignored\n")
+    with pytest.raises(ValueError, match="untracked, unignored"):
+        Workspace(sample_repo, tmp_path / "workspace", include_untracked=["ignored.txt"])
+
+def test_focused_checks_do_not_verify_until_configured_check_passes(sample_repo, tmp_path, capsys):
+    from executors import result
+    from terminal import run_turn
+
+    class Runner:
+        directory = "."
+        npm_project = False
+
+        def run_tests(self, root, paths, *, requirements):
+            assert paths == ["test_numbers.py::test_total"]
+            return result("passed", "focused fixture passed")
+
+        def run_test_command(self, root, command, requirements):
+            assert command == "pytest -q"
+            return result("passed", "project fixture passed")
+
+    runner = Runner()
+    store = tmp_path / "sessions"
+    with Session.open(store, project=sample_repo) as session:
+        identity = session.id
+        outcome = run_turn(session, "fix one file", Model([
+            Action(action="replace_text", path="first.py", old="= 1", text="= 4"),
+            Action(action="run_tests", paths=["test_numbers.py::test_total"]),
+            Action(action="reply", text="Focused check passed."),
+        ]), runner, "", test_command="pytest -q", verification_key="config")
+        assert not outcome["verified"]
+        with pytest.raises(ValueError, match="before applying"):
+            session.publish(verification_key="config")
+    with Session.open(store, session_id=identity) as session:
+        assert session.latest["checks"][0]["scope"] == "focused"
+        outcome = run_turn(session, "verify", Model([
+            Action(action="run_tests"), Action(action="reply", text="Full check passed."),
+        ]), runner, "", test_command="pytest -q", verification_key="config")
+        assert outcome["verified"]
+        assert session.latest["checks"][0]["command"] == "pytest -q"
+        assert session.latest["checks"][0]["status"] == "passed"
+        assert session.publish(verification_key="config")
+    output = capsys.readouterr().out
+    assert "[CHECK] focused in . > python -m pytest test_numbers.py::test_total" in output
+    assert "[CHECK] project in . > pytest -q" in output
+    assert "project fixture passed" in output

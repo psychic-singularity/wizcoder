@@ -66,11 +66,11 @@ class WizCoderApp(App):
         super().__init__()
         self.defaults = defaults
         self.session_id = defaults.session
-        self.mode = "repo" if defaults.project or defaults.session else "generate"
+        self.mode = "repo"
         permission = defaults.allow_dependency_downloads
         self.dependency_downloads = {
             "generate": permission is not False,
-            "repo": permission is True,
+            "repo": permission is not False,
         }
         self.busy = False
 
@@ -85,8 +85,8 @@ class WizCoderApp(App):
             with Vertical(id="sidebar"):
                 yield Label("WORKFLOWS", classes="section-label")
                 yield OptionList(
-                    Option("Generate Python", id="generate"),
                     Option("Work in a repo", id="repo"),
+                    Option("Generate Python", id="generate"),
                     Option("Saved sessions", id="sessions"),
                     Option("Settings", id="settings"),
                     id="navigation",
@@ -103,6 +103,9 @@ class WizCoderApp(App):
                             yield Input(value=str(self.defaults.project or Path.cwd()), id="project")
                             yield Label("Dependency lockfile", classes="field-label")
                             yield Input(value=self.defaults.lockfile or "", placeholder="Optional — requirements.lock or package-lock.json", id="lockfile")
+                            yield Label("Include untracked files", classes="field-label")
+                            yield Input(value="; ".join(getattr(self.defaults, "include_untracked", ())),
+                                        placeholder="Optional, separate paths with ;", id="include-untracked")
                         with Horizontal(id="output-option"):
                             with Vertical(classes="setting"):
                                 yield Label("Python output", classes="field-label")
@@ -126,10 +129,10 @@ class WizCoderApp(App):
                             with Vertical(classes="setting"):
                                 yield Label("Runner", classes="field-label")
                                 yield Select(
-                                    [("Docker · Auto", "docker"), ("Docker · Browser + charts", "browser"),
+                                    [("Project default", "auto"), ("Docker · Auto", "docker"), ("Docker · Browser + charts", "browser"),
                                      ("Local · trusted code only", "local")],
                                     value="browser" if self.defaults.executor == "docker"
-                                    and self.defaults.runner_image == BROWSER_RUNNER else self.defaults.executor,
+                                    and self.defaults.runner_image == BROWSER_RUNNER else (self.defaults.executor or "auto"),
                                     allow_blank=False, id="executor",
                                 )
                         with Vertical(id="openrouter-options"):
@@ -145,7 +148,7 @@ class WizCoderApp(App):
                         )
                         yield Checkbox("Allow dependency downloads during setup",
                                        value=self.dependency_downloads[self.mode], id="dependencies")
-                        yield Checkbox("Allow network access during pytest",
+                        yield Checkbox("Allow network access during tests",
                                        value=self.defaults.allow_network, id="network")
                     with VerticalScroll(id="sessions", classes="panel"):
                         yield Label("Saved sessions", classes="panel-title")
@@ -168,7 +171,7 @@ class WizCoderApp(App):
                 self.query_one("#project", Input).value = saved
         self.select_mode(self.mode)
         self.refresh_environment()
-        self.query_one("#navigation", OptionList).highlighted = 1 if self.mode == "repo" else 0
+        self.query_one("#navigation", OptionList).highlighted = 0
         self.query_one("#navigation", OptionList).focus()
 
     def refresh_environment(self):
@@ -258,6 +261,7 @@ class WizCoderApp(App):
         if event.option.id in folders:
             self.session_id = event.option.id
             self.query_one("#project", Input).value = folders[self.session_id]
+            self.query_one("#include-untracked", Input).value = ""
             self.select_mode("repo")
             self.query_one("#task", TextArea).focus()
 
@@ -284,18 +288,26 @@ class WizCoderApp(App):
         value = lambda selector: self.query_one(selector, Input).value.strip()
         runner = self.query_one("#executor", Select).value
         return Namespace(
-            executor="docker" if runner == "browser" else runner,
+            executor={"browser": "docker", "auto": None}.get(runner, runner),
             project=Path(value("#project")).expanduser() if value("#project") else Path.cwd(),
             lockfile=value("#lockfile") or None,
             output=Path(value("#output") or "output.py").expanduser(),
             artifact=value("#artifact"),
             runner_image=value("#runner-image") or (BROWSER_RUNNER if runner == "browser" else None),
             allow_network=runner != "local" and self.query_one("#network", Checkbox).value,
-            allow_dependency_downloads=runner != "local" and self.query_one("#dependencies", Checkbox).value,
+            allow_dependency_downloads=self.download_permission(),
+            include_untracked=[name.strip() for name in value("#include-untracked").split(";") if name.strip()],
+            working_directory=getattr(self.defaults, "working_directory", None),
             requirements=self.defaults.requirements,
             test_command=self.defaults.test_command,
             allow_shell=self.defaults.allow_shell,
         )
+
+    def download_permission(self):
+        enabled = self.query_one("#dependencies", Checkbox).value
+        if self.mode == "repo" and enabled and self.defaults.allow_dependency_downloads is None:
+            return None
+        return enabled
 
     def action_run_task(self):
         if self.busy or self.query_one("#pages", ContentSwitcher).current != "editor":
@@ -307,20 +319,25 @@ class WizCoderApp(App):
             return
         options = self.options()
         repo = self.mode == "repo"
-        command = [sys.executable, "-u", str(Path(__file__).with_name("main.py")), *(["repo"] if repo else []),
-                   "--executor", options.executor]
+        command = [sys.executable, "-u", str(Path(__file__).with_name("main.py")), *(["repo"] if repo else [])]
+        if options.executor:
+            command.extend(["--executor", options.executor])
         if options.runner_image:
             command.extend(["--runner-image", options.runner_image])
         if options.allow_network:
             command.append("--allow-network")
-        command.append("--allow-dependency-downloads" if options.allow_dependency_downloads else "--offline-dependencies")
+        if options.allow_dependency_downloads is not None:
+            command.append("--allow-dependency-downloads" if options.allow_dependency_downloads else "--offline-dependencies")
         if repo:
             command.extend(["--project", str(options.project), "--sessions-dir", str(self.defaults.sessions_dir)])
             command.extend(["--session", self.session_id] if self.session_id else ["--save-session"])
             for name, value in (("--lockfile", options.lockfile), ("--requirements", options.requirements),
-                                ("--test-command", options.test_command), ("--context-window", self.defaults.context_window)):
+                                ("--test-command", options.test_command), ("--working-directory", options.working_directory),
+                                ("--context-window", self.defaults.context_window)):
                 if value is not None:
                     command.extend([name, str(value)])
+            for name in options.include_untracked:
+                command.extend(["--include-untracked", name])
             if options.allow_shell:
                 command.append("--allow-shell")
         else:
@@ -386,7 +403,22 @@ class WizCoderApp(App):
         try:
             with Session.open(self.defaults.sessions_dir, session_id=self.session_id) as session:
                 patch = session.patch.decode("utf-8", errors="replace")
+                checks = session.latest.get("checks", [])
+                if not checks and session.verified:
+                    checks = next((turn["checks"] for turn in reversed(session.turns)
+                                   if turn.get("checks") and turn["patch"] == session.latest["patch"]
+                                   and turn.get("verification_key") == session.latest.get("verification_key")), [])
+                try:
+                    key = runner_settings(self.options(), Path(session.header["repo"]))[-1]
+                    verification = "Verified" if session.verified_for(key) else "Verification required"
+                except (OSError, ValueError) as exc:
+                    verification = f"Verification required: {exc}"
             self.query_one("#output-log", RichLog).clear()
+            self.write_log(verification)
+            for check in checks:
+                self.write_log(f"[{check['scope']}] {check['status']} | {check['directory']} > {check['command']}")
+                if check["logs"]:
+                    self.write_log(check["logs"])
             self.write_log(patch or "The draft has no edits.")
             self.set_status("Patch preview")
         except (OSError, ValueError) as exc:

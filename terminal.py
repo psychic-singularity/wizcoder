@@ -21,7 +21,7 @@ def show_sessions(store):
         print(f"{session_id}  {repo}")
 
 
-def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, context=None, verification_key=None, read=input):
+def terminal(session, store, model, executor, requirements, *, allow_shell=False, test_command=None, context=None, verification_key=None, ensure_current=None, read=input):
     context = context or ContextBudget.for_model(model)
     print(f"WizCoder session {session.id} · {session.header['repo']}")
     print("/diff /apply /sessions /rewind [turn] /compact /quit")
@@ -43,6 +43,8 @@ def terminal(session, store, model, executor, requirements, *, allow_shell=False
                 case "/diff":
                     print(session.patch.decode("utf-8", errors="replace") or "The draft has no edits.")
                 case "/apply":
+                    if ensure_current:
+                        ensure_current()
                     applied = session.publish(verification_key=verification_key)
                     print("Applied verified changes." if applied else "No new changes to apply.")
                 case "/rewind":
@@ -55,6 +57,8 @@ def terminal(session, store, model, executor, requirements, *, allow_shell=False
                 case _ if verb.startswith("/"):
                     print("Unknown command. Use /diff /apply /sessions /rewind /compact /quit.")
                 case _:
+                    if ensure_current:
+                        ensure_current()
                     outcome = run_turn(
                         session, command, model, executor, requirements,
                         allow_shell=allow_shell, test_command=test_command, context=context,

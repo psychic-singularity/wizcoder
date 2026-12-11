@@ -61,15 +61,15 @@ def generate(args):
     return 0
 
 
-def add_runner_options(parser):
+def add_runner_options(parser, *, repo_mode=False):
     parser.add_argument("--executor", choices=("docker", "local"),
-                        default=os.getenv("WIZCODER_EXECUTOR", "docker"),
+                        default=None if repo_mode else os.getenv("WIZCODER_EXECUTOR", "docker"),
                         help="Only select local for code you trust. Host network access is unrestricted.")
     parser.add_argument("--allow-network", action="store_true",
-                        help="Enable network access for Docker pytest.")
+                        help="Enable network access for Docker verification.")
     dependency_flags = parser.add_mutually_exclusive_group()
     dependency_flags.add_argument("--allow-dependency-downloads", action="store_true",
-                                  help="Allow package downloads (the default for Docker generation).")
+                                  help="Allow package downloads (the default for Docker).")
     dependency_flags.add_argument("--offline-dependencies", action="store_false", dest="allow_dependency_downloads",
                                   help="Use only installed or cached dependencies.")
     parser.set_defaults(allow_dependency_downloads=None)
@@ -91,7 +91,7 @@ def main(argv=None):
         prog=f"wizcoder {mode}" if repo_mode else "wizcoder",
         epilog=None if repo_mode else "Use 'wizcoder repo --help' or 'wizcoder tui --help' for repository tasks.",
     )
-    add_runner_options(parser)
+    add_runner_options(parser, repo_mode=repo_mode)
     if repo_mode:
         add_project_options(parser)
         parser.set_defaults(tui=mode == "tui")
@@ -115,7 +115,8 @@ def main(argv=None):
 
             WizCoderApp(args).run()
             return 0
-        executor_for(args.executor)  # Validate configuration before invoking the provider.
+        if not repo_mode:
+            executor_for(args.executor)  # Validate configuration before invoking the provider.
         return repo_command(args) if repo_mode else generate(args)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

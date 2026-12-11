@@ -54,16 +54,20 @@ class Session:
 
     @classmethod
     @contextmanager
-    def open(cls, store, *, project=None, session_id=None):
+    def open(cls, store, *, project=None, session_id=None, include_untracked=()):
         store.mkdir(parents=True, exist_ok=True, mode=0o700)
         if session_id is None:
             session_id = uuid4().hex[:12]
             directory = store / session_id
             directory.mkdir(mode=0o700)
-            workspace = Workspace(project or Path.cwd(), directory)
-            shutil.rmtree(workspace.draft)
-            header = {"kind": "session", "repo": str(workspace.repo)}
-            (directory / "history.jsonl").write_text(json.dumps(header) + "\n", encoding="utf-8")
+            try:
+                workspace = Workspace(project or Path.cwd(), directory, include_untracked=include_untracked)
+                shutil.rmtree(workspace.draft)
+                header = {"kind": "session", "repo": str(workspace.repo), "include_untracked": list(include_untracked)}
+                (directory / "history.jsonl").write_text(json.dumps(header) + "\n", encoding="utf-8")
+            except (OSError, ValueError):
+                shutil.rmtree(directory, ignore_errors=True)
+                raise
         if not re.fullmatch("[0-9a-f]{12}", session_id):
             raise ValueError("Invalid session ID.")
         directory = store / session_id
@@ -83,6 +87,8 @@ class Session:
                 root = Path(git(["rev-parse", "--show-toplevel"], project).decode("utf-8").strip())
                 if root.resolve() != Path(session.header["repo"]).resolve():
                     raise ValueError("The session belongs to a different checkout.")
+            if include_untracked and list(include_untracked) != session.header.get("include_untracked", []):
+                raise ValueError("Start a new draft to change the selected untracked files.")
             yield session
 
     def replay(self, event):
@@ -149,7 +155,7 @@ class Session:
             "kind": "turn", "task": task, "reply": outcome["reply"],
             "messages": messages_to_dict(outcome["messages"]),
             "patch": base64.b64encode(patch).decode("ascii"), "verified": outcome["verified"],
-            "verification_key": verification_key,
+            "verification_key": verification_key, "checks": outcome.get("checks", []),
         })
 
     def publish(self, *, verification_key=None):

@@ -1,6 +1,6 @@
 # WizCoder
 
-WizCoder generates and verifies standalone Python solutions or works across files in an existing Git checkout. Both workflows use LangGraph and support Ollama, Groq, Gemini, and OpenRouter.
+WizCoder is a coding agent for existing Git repositories. It also generates and verifies standalone Python solutions. Both workflows use LangGraph and support Ollama, Groq, Gemini, and OpenRouter.
 
 ## Setup
 
@@ -31,20 +31,20 @@ Particle-1 Free is the default because it is tuned for coding agents and OpenRou
 OpenRouter works with standalone generation, `repo`, and `tui`. Model API requests run from the CLI host. Docker’s network flags control the test workload separately.
 
 
-WizCoder builds missing bundled runner images on the first Docker generation run. Docker must be running.
+WizCoder builds missing bundled runner images on first use when dependency downloads are enabled. Docker must be running.
 
 ## Terminal dashboard
 
-Run `python main.py` in an interactive terminal, or launch it explicitly with `python main.py tui`. Use the arrow keys and Enter to choose a workflow. Use Tab to move between fields and buttons.
+Run `python main.py` in an interactive terminal, or launch it explicitly with `python main.py tui`. The dashboard opens in **Work in a repo**. Use the arrow keys and Enter to switch workflows. Use Tab to move between fields and buttons.
 
-- **Generate Python** runs a task and saves the passing solution to the selected output file.
 - **Work in a repo** opens or resumes a draft. Choose **Diff** to review the changes and **Apply** to confirm a verified patch.
+- **Generate Python** runs a task and saves the passing solution to the selected output file.
 - **Saved sessions** opens a previous draft by repository and session ID.
 - **Settings** selects the provider, model, runner image, and network permissions. API keys come from your environment or `.env`.
 
-Use `Ctrl+Enter` to run, `F2` for settings, and `F3` for saved sessions. You can also use the **Run task** button. The output panel shows model and test output while a task is running. Start with `python main.py tui --classic` if you prefer the line-oriented console and session slash commands.
+Use `Ctrl+Enter` to run, `F2` for settings, and `F3` for saved sessions. You can also use the **Run task** button. The output panel shows the test command, scope, result, and output as checks complete. **Diff** displays the patch and the saved check results. Start with `python main.py tui --classic` if you prefer the line-oriented console and session slash commands.
 
-For a browser task that produces a chart, use **Docker · Auto**. WizCoder selects its browser image when the generated solution declares Selenium. Enable **Allow network access during pytest** if the test visits a live site. Enter a filename such as `prices.png` in **Artifact file** and ask for that file in the task. WizCoder saves it under `runs/<run-id>/artifacts/` and prints the bundle path.
+For a browser task that produces a chart, use **Docker · Auto**. WizCoder selects its browser image when the generated solution declares Selenium. Enable **Allow network access during tests** if the test visits a live site. Enter a filename such as `prices.png` in **Artifact file** and ask for that file in the task. WizCoder saves it under `runs/<run-id>/artifacts/` and prints the bundle path.
 
 ## Generate one solution
 
@@ -66,31 +66,40 @@ python main.py tui --project path/to/project
 python main.py tui --session SESSION_ID
 ```
 
-Repository mode copies tracked files from your current checkout into a draft, including unstaged edits to those files. It excludes untracked files, `.git`, dotenv files other than `.env.example`, symbolic links, and junctions. WizCoder can search and edit UTF-8 text, add files, delegate bounded read-only inspection, and run project tests. It prints or exports a patch. `--apply` or `/apply` checks the verified patch against the checkout before applying it.
+Repository mode copies tracked files from your current checkout into a draft, including unstaged edits to those files. For a new draft, use repeatable `--include-untracked path/to/file` options or the dashboard’s **Include untracked files** field to include selected files. In the dashboard, separate paths with semicolons. Selections persist with the session. Ignored files, `.git`, dotenv files other than `.env.example`, symbolic links, and junctions are excluded. WizCoder can search and edit UTF-8 text, read inclusive line ranges, add, rename, or delete files in the draft, delegate bounded read-only inspection, and run project tests. It prints or exports a patch. `--apply` or `/apply` checks the verified patch against the checkout before applying it.
 
 The classic console accepts `/diff`, `/apply`, `/sessions`, `/rewind [turn]`, `/compact`, and `/quit`. Rewind restores the draft and conversation at a prior turn. The original checkout changes only when you explicitly apply a verified draft. Sessions and baseline snapshots are saved under `~/.wizcoder/sessions` by default. Automatic context compaction uses a local token estimate, keeps a short recap of user requests, and reserves space for system instructions, the action schema, and the next response. The budget uses the configured Ollama context or the provider's advertised input limit, with an 8,192-token fallback. Use repo or tui with --context-window to override it. Ollama uses the same window for inference, and OLLAMA_NUM_CTX sets its default.
 
-## Runner options
+### Focused checks and verification
 
-- Docker is the default. Tests run as a non-root user against a disposable copy with networking disabled.
-- Docker generation enables dependency downloads by default. Repo mode requires `--allow-dependency-downloads` for setup downloads. Use `--allow-network` only when the pytest run itself needs network access. Custom verification commands and the shell tool run offline.
-- `--allow-shell` lets the model run Bash on disposable offline Docker copies. Shell writes disappear with the copy. `--test-command` sets an operator-chosen offline verification command for repos that use a test runner other than pytest. Use a custom runner image that contains the required tools and dependencies.
-- `--executor local` runs trusted Python code with host permissions and the dependencies from your active environment.
+Ask WizCoder to run a targeted test while repairing a bug. The agent can select project-relative test files or pytest node IDs. For Node, focused checks use `node --test`, which requires tests compatible with Node’s built-in runner. Use the configured project command for Jest, Vitest, or another framework. Passing a focused check leaves the draft’s verification status unchanged. To mark an edited draft verified, the entire configured project check must pass after the latest edit.
 
-### Locked project dependencies
+## Project setup
 
-Select a lockfile from the tracked draft. The first use of a given lockfile and base image needs explicit permission to download packages. WizCoder builds a separate image from the manifests alone and reuses it for later attempts. The checkout, its secrets, and its untracked files stay outside the dependency build context. Test containers start offline unless Docker pytest networking is explicitly enabled.
+WizCoder detects Python or Node in the Git root and selects its bundled Docker runner automatically. For a nested project, set `--working-directory` relative to the Git root. Track the manifests and lockfile so the draft contains them. The dashboard's output shows the resolved settings and any setup errors.
 
-```powershell
-python main.py repo --project path/to/python-project --lockfile requirements.lock --allow-dependency-downloads 'Fix the failing test'
-docker build -f Dockerfile.node -t wizcoder-node:latest .
-python main.py repo --project path/to/node-project --lockfile package-lock.json --allow-dependency-downloads 'Fix the failing test'
+| Project | Automatic setup | Default check |
+| --- | --- | --- |
+| Python | `requirements.lock` or a hashed `requirements.txt`. When both exist, WizCoder uses `requirements.lock`. | `python -m pytest` |
+| Node | `package.json` with a v2 or v3 `package-lock.json` in the same directory. | `npm test` |
+
+Python locks must pin every dependency with `==` and SHA-256 wheel hashes. Pip-tools continuation lines and comments are supported. Without a manifest lock, projects with only built-in dependencies can use the bundled runner. For a name-and-version list, pass `--requirements path/to/list.txt`. For source builds or system libraries, prebuild a suitable runner and select it with `--runner-image`. The Node runner supports public npm registry packages with integrity hashes and skips dependency install scripts. npm workspaces, private registry packages, pnpm, Yarn, Bun, Poetry and uv locks require a different setup. Mixed projects and conflicting locks require an explicit working directory or lockfile.
+
+An optional `wizcoder.toml` in the Git checkout root can set any of these values. Explicit CLI options take precedence. Verification uses the checkout’s configuration until you apply any changes to that file.
+
+```toml
+working_directory = "services/api"
+executor = "docker"
+lockfile = "services/api/requirements.lock"
+dependency_downloads = true
+test_command = "python -m pytest -q"
+# runner_image = "my-python-runner:latest"
 ```
 
-- **Python.** Supply a pip-style lockfile with exact versions, SHA-256 hashes, and all transitive dependencies. The runner accepts wheels. Pip-tools continuation lines and comments are supported. For a simple list of package names and version specifiers, use `--requirements`. Use a custom image for source builds or project-specific system libraries.
-- **Node.** Supply a tracked `package.json` and v2 or v3 `package-lock.json` in the same directory. The runner uses public npm registry packages with integrity hashes and disables install scripts. It runs `npm test` in that directory by default. Use `--test-command` to override it. Use a custom image for private packages, workspaces, or packages that require install scripts.
-
-After the first setup, omit `--allow-dependency-downloads` to use the cached image without downloads. A changed manifest or base image needs a new preparation step. Use `docker image ls wizcoder-deps` to list the cached images. On resume, pass the same lockfile and runner options. Changing the runner settings invalidates verification for the saved draft.
+- Dependency downloads are enabled by default. WizCoder builds a separate image using only dependency manifests and caches it by the base image ID and manifest contents. Use `--offline-dependencies` to require a prebuilt or cached image, or `--allow-dependency-downloads` to override a project setting.
+- Tests run in a disposable copy as a non-root user with Docker networking disabled. `--allow-network` enables networking for project checks. The optional `--allow-shell` tool stays offline and its writes disappear after the command.
+- Use `--test-command` to override the project check. Its exit status determines success. The default Python check requires at least one passing test. `--executor local` explicitly runs trusted Python code on the host using its installed dependencies.
+- Changing the effective runner settings invalidates a saved verification. Use `docker image ls wizcoder-deps` to inspect cached images.
 
 ### Browser runner
 
@@ -108,7 +117,10 @@ $env:WIZCODER_DOCKER_TEST = 'wizcoder-runner:latest'
 $env:WIZCODER_DOCKER_NETWORK_TEST = '1'
 $env:WIZCODER_BROWSER_TEST = 'wizcoder-browser:latest'
 $env:WIZCODER_NODE_TEST = 'wizcoder-node:latest'
+$env:WIZCODER_REPO_DOCKER_TEST = '1'
 python -m pytest -q
 ```
+
+The repository Docker checks use deterministic model actions and fresh locked fixtures. With Docker and model credentials configured, set `WIZCODER_REPO_LIVE_TEST=1` to run the Python fixture with the configured provider.
 
 See [ROADMAP.md](ROADMAP.md) for the implementation phases.

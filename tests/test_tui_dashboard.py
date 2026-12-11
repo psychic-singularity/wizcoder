@@ -40,13 +40,15 @@ def test_keyboard_navigation_and_generation(tmp_path, monkeypatch):
     async def exercise():
         app = WizCoderApp(options(tmp_path))
         async with app.run_test(size=(110, 34)) as pilot:
-            await pilot.press("f2")
+            assert app.mode == "repo"
+            await pilot.press("down", "enter", "f2")
             assert app.query_one("#pages", ContentSwitcher).current == "settings"
             app.query_one("#provider", Select).value = "openrouter"
             app.query_one("#openrouter-model", Select).value = "openrouter/free"
             app.query_one("#executor", Select).value = "browser"
             assert app.query_one("#dependencies", Checkbox).value is True
             assert await pilot.click("#back")
+            await pilot.pause()
             assert app.query_one("#pages", ContentSwitcher).current == "editor"
             app.query_one("#task", TextArea).load_text("Add two numbers")
             app.query_one("#output", Input).value = "answer.py"
@@ -97,7 +99,7 @@ def test_session_selection_and_apply_confirmation(tmp_path, monkeypatch):
             await pilot.press("f3", "down", "enter")
             assert app.mode == "repo"
             assert app.session_id == folder.name
-            assert app.query_one("#dependencies", Checkbox).value is False
+            assert app.query_one("#dependencies", Checkbox).value is True
             assert app.query_one("#project", Input).value == str(checkout)
             def cancel_is_focused():
                 return isinstance(app.screen, ApplyDialog) and getattr(app.screen.focused, "id", None) == "cancel"
@@ -116,3 +118,38 @@ def test_session_selection_and_apply_confirmation(tmp_path, monkeypatch):
 
     asyncio.run(exercise())
     assert requested == [(checkout, folder.name)]
+
+def test_review_shows_project_check_and_patch(tmp_path):
+    from repo_cli import runner_settings
+    from sessions import Session
+    from workspace import git
+
+    checkout = tmp_path / "repo"
+    checkout.mkdir()
+    git(["init", "-q"], checkout)
+    (checkout / "value.py").write_bytes(b"VALUE = 1\n")
+    git(["add", "value.py"], checkout)
+    defaults = options(tmp_path / "sessions", project=checkout, test_command="pytest -q")
+    key = runner_settings(defaults, checkout)[-1]
+    with Session.open(defaults.sessions_dir, project=checkout) as session:
+        defaults.session = session.id
+        with session.workspace() as workspace:
+            workspace.write("value.py", "= 2", old="= 1")
+            session.save_turn("fix", {
+                "messages": [], "reply": "done", "verified": True,
+                "checks": [{"scope": "project", "command": "pytest -q", "status": "passed",
+                            "directory": ".", "logs": "1 passed"}],
+            }, workspace.patch(), verification_key=key)
+
+    async def exercise():
+        app = WizCoderApp(defaults)
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.query_one("#diff", Button).press()
+            await pilot.pause()
+            log = "\n".join(line.text for line in app.query_one("#output-log", RichLog).lines)
+            assert "Verified" in log
+            assert "[project] passed | . > pytest -q" in log
+            assert "1 passed" in log
+            assert "+VALUE = 2" in log
+
+    asyncio.run(exercise())

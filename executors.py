@@ -87,8 +87,9 @@ class BaseExecutor:
 class LocalSubprocessExecutor(BaseExecutor):
     """Explicitly trusted use with dependencies already installed by the operator."""
 
-    def __init__(self, timeout=20):
+    def __init__(self, timeout=20, directory="."):
         self.timeout = timeout
+        self.directory = directory
 
     def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
         try:
@@ -120,7 +121,7 @@ class LocalSubprocessExecutor(BaseExecutor):
             try:
                 code, logs = run_command(
                     [sys.executable, "-m", "pytest", f"--junitxml={report}", "--", *paths],
-                    cwd=root, env=env, timeout=self.timeout,
+                    cwd=root / self.directory, env=env, timeout=self.timeout,
                 )
                 return collect_artifacts(test_result(code, logs, report), names,
                                          lambda name: local_artifact(root, name))
@@ -132,19 +133,22 @@ class LocalSubprocessExecutor(BaseExecutor):
 
 class DockerSandboxExecutor(BaseExecutor):
     def __init__(self, image="wizcoder-runner:latest", timeout=60, allow_network=False,
-                 allow_dependency_downloads=False, lockfile=None, build_runner=False):
+                 allow_dependency_downloads=False, lockfile=None, build_runner=False, directory="."):
         self.image = image
         self.timeout = timeout
         self.allow_network = allow_network
         self.allow_dependency_downloads = allow_dependency_downloads
         self.lockfile = lockfile
         self.build_runner = build_runner
+        self.directory = directory
 
     @property
     def npm_project(self):
         return self.lockfile and PurePosixPath(self.lockfile).name == "package-lock.json"
 
     def prepare(self, root, requirements=""):
+        if self.build_runner and self.allow_dependency_downloads:
+            ensure_builtin_runner(run_command, self.image)
         packages = sorted(set(requirements_list(requirements)))
         if packages and not self.lockfile:
             plan = (
@@ -165,11 +169,6 @@ class DockerSandboxExecutor(BaseExecutor):
         return prepare_image(run_command, self.image, inputs, allow_downloads=self.allow_dependency_downloads)
 
     def run_tests(self, root, paths=(), requirements="", *, artifact_paths=()):
-        if self.build_runner and self.allow_dependency_downloads:
-            try:
-                ensure_builtin_runner(run_command, self.image)
-            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                return result("runner_error", str(exc))
         try:
             names = validate_artifact_paths(artifact_paths)
             image = self.prepare(root, requirements)
@@ -177,23 +176,27 @@ class DockerSandboxExecutor(BaseExecutor):
             return result("dependency_error", str(exc))
         report_path = "/home/runner/pytest-report.xml"
         script = PROJECT_BOOTSTRAP + (
+            "os.chdir(sys.argv.pop(1))\n"
             "os.execv(sys.executable, [sys.executable, '-m', 'pytest', "
             f"'--junitxml={report_path}', '--', *sys.argv[1:]])\n"
         )
         return self.run_container(
-            root, ["python", "-c", script, *paths], report_path=report_path,
+            root, ["python", "-c", script, self.directory, *paths], report_path=report_path,
             allow_network=self.allow_network, artifact_paths=names, image=image,
         )
 
-    def run_test_command(self, root, command):
+    def run_test_command(self, root, command, requirements=""):
         try:
-            image = self.prepare(root)
+            image = self.prepare(root, requirements)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return result("dependency_error", str(exc))
-        directory = PurePosixPath(self.lockfile).parent.as_posix() if self.npm_project else "."
-        return self.run_shell(root, command, image=image, directory=directory, npm=bool(self.npm_project))
+        directory = self.directory
+        if self.npm_project and directory == ".":
+            directory = PurePosixPath(self.lockfile).parent.as_posix()
+        return self.run_shell(root, command, image=image, directory=directory, npm=bool(self.npm_project),
+                              allow_network=self.allow_network)
 
-    def run_shell(self, root, command, *, image=None, directory=".", npm=False):
+    def run_shell(self, root, command, *, image=None, directory=None, npm=False, allow_network=False):
         script = PROJECT_BOOTSTRAP + (
             "os.chdir(sys.argv[2])\n"
             "if sys.argv[3] == 'npm' and os.path.isdir('/opt/wizcoder-node/node_modules'):\n"
@@ -201,7 +204,8 @@ class DockerSandboxExecutor(BaseExecutor):
             "os.execv('/bin/bash', ['/bin/bash', '--noprofile', '--norc', '-c', sys.argv[1]])\n"
         )
         return self.run_container(
-            root, ["python", "-c", script, command, directory, "npm" if npm else ""], image=image,
+            root, ["python", "-c", script, command, directory or self.directory, "npm" if npm else ""],
+            image=image, allow_network=allow_network,
         )
 
     def run_container(self, root, command, *, report_path=None, allow_network=False, artifact_paths=(), image=None):
@@ -249,12 +253,12 @@ class DockerSandboxExecutor(BaseExecutor):
 
 
 def executor_for(mode, *, allow_network=False, image="wizcoder-runner:latest",
-                 allow_dependency_downloads=False, lockfile=None, build_runner=False):
+                 allow_dependency_downloads=False, lockfile=None, build_runner=False, directory="."):
     if mode == "docker":
         return DockerSandboxExecutor(
             image=image, allow_network=allow_network, allow_dependency_downloads=allow_dependency_downloads,
-            lockfile=lockfile, build_runner=build_runner,
+            lockfile=lockfile, build_runner=build_runner, directory=directory,
         )
     if mode == "local":
-        return LocalSubprocessExecutor()
+        return LocalSubprocessExecutor(directory=directory)
     raise ValueError(f"Unknown executor {mode!r}. Choose docker or local.")

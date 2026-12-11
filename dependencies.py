@@ -13,7 +13,10 @@ from workspace import relative_path, safe_path
 
 PYTHON_RUNNER = "wizcoder-runner:latest"
 BROWSER_RUNNER = "wizcoder-browser:latest"
-BUILTIN_RUNNER_FILES = {PYTHON_RUNNER: "Dockerfile", BROWSER_RUNNER: "Dockerfile.browser"}
+NODE_RUNNER = "wizcoder-node:latest"
+BUILTIN_RUNNER_FILES = {
+    PYTHON_RUNNER: "Dockerfile", BROWSER_RUNNER: "Dockerfile.browser", NODE_RUNNER: "Dockerfile.node",
+}
 
 IMAGE_HEADER = "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nUSER root\n"
 PYTHON_SETUP = (
@@ -106,10 +109,12 @@ def ensure_builtin_runner(run_command, image):
     recipe = BUILTIN_RUNNER_FILES.get(image)
     if recipe is None:
         return
-    status, _ = run_command(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=15)
+    status, detail = run_command(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=15)
     if status == 0:
         return
-    if image == BROWSER_RUNNER:
+    if "permission denied" in detail.lower():
+        raise ValueError(f"Docker runner unavailable: {detail}")
+    if image in {BROWSER_RUNNER, NODE_RUNNER}:
         ensure_builtin_runner(run_command, PYTHON_RUNNER)
     print(f"[SETUP] Building {image} for the first time...", flush=True)
     # Send only the project-owned runner recipe. No checkout or generated code is mounted.
@@ -127,7 +132,7 @@ def prepare_image(run_command, base, inputs, *, allow_downloads):
     setup, files = inputs
     status, base_id = run_command(["docker", "image", "inspect", "--format", "{{.Id}}", base], timeout=15)
     if status:
-        raise ValueError(f"Runner image {base!r} is unavailable locally. Build or pull it first.")
+        raise ValueError(f"Runner image {base!r} is unavailable locally. Build or pull it first.\n{base_id}")
     dockerfile = IMAGE_HEADER + setup + IMAGE_FOOTER
     fingerprint = hashlib.sha256((base_id + "\n" + dockerfile).encode("utf-8"))
     for name, content in sorted(files.items()):
